@@ -37,6 +37,7 @@ const backupRoutes = require('./src/routes/backup');
 const serverRoutes = require('./src/routes/server.routes');
 const settingsRoutes = require('./src/routes/settings');
 const templateRoutes = require('./src/routes/templates');
+const updateRoutes = require('./src/routes/updates');
 
 const app = express();
 const server = http.createServer(app);
@@ -189,6 +190,7 @@ app.use('/api/backup', backupRoutes);
 app.use('/api/server', serverRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/templates', templateRoutes);
+app.use('/api/updates', updateRoutes);
 
 function getServerLanIps() {
     const ips = new Set();
