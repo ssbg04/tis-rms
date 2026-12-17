@@ -292,6 +292,7 @@ jobs:
           path: |
             installers/TIS_RMS_macOS*.dmg
             installers/TIS_RMS_macOS*.zip
+          retention-days: 1
           if-no-files-found: error
 
   # ============================================================
@@ -441,6 +442,7 @@ jobs:
           path: |
             installers/TIS_RMS_iOS_unsigned*.ipa
             installers/TIS_RMS_iOS_simulator*.zip
+          retention-days: 1
           if-no-files-found: error
 
   # ============================================================
