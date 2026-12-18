@@ -450,7 +450,7 @@ class _OcrDropzoneState extends State<_OcrDropzone> {
   }
 
   Future<void> _takePhoto() async {
-    if (!Platform.isAndroid && !Platform.isIOS) return;
+    if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
     try {
       final scanner = DocumentScanner(
         options: DocumentScannerOptions(
@@ -529,7 +529,7 @@ class _OcrDropzoneState extends State<_OcrDropzone> {
 
   @override
   Widget build(BuildContext context) {
-    final isMobile = Platform.isAndroid || Platform.isIOS;
+    final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
     final isWindows = defaultTargetPlatform == TargetPlatform.windows;
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
