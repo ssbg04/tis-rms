@@ -16,6 +16,7 @@ import 'edit_enrollment_modal.dart';
 import 'student_csv_enrollment_modal.dart';
 import 'student_form_helpers.dart';
 import '../../../shared/widgets/app_button_loader.dart';
+import '../../../shared/widgets/app_error_state.dart';
 import '../../../shared/widgets/adaptive_side_sheet.dart';
 
 class EditStudentModal extends ConsumerStatefulWidget {
@@ -768,7 +769,12 @@ class _EditStudentModalState extends ConsumerState<EditStudentModal> {
     return detailAsync.when(
       skipLoadingOnReload: true,
       loading: () => const Center(child: CircularProgressIndicator()),
-      error: (e, _) => Center(child: Text('Error loading enrollments: $e')),
+      error: (e, _) => Center(
+        child: AppErrorState.fromError(
+          error: e,
+          onRetry: () => ref.invalidate(studentDetailProvider(widget.student.id)),
+        ),
+      ),
       data: (detailStudent) {
         final enrollments = detailStudent.enrollments ?? [];
         _loadedEnrollments = enrollments;
