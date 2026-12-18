@@ -3,6 +3,7 @@ const router = express.Router();
 const path = require('path');
 const ocrController = require('../controllers/ocr.controller');
 const { authenticateToken } = require('../middleware/auth');
+const { ocrRateLimiter } = require('../middleware/loginRateLimiter');
 const multer = require('multer');
 const {
     ALLOWED_OCR_EXTENSIONS,
@@ -26,6 +27,7 @@ const upload = multer({
 router.post(
     '/extract',
     authenticateToken,
+    ocrRateLimiter,
     (req, res, next) => {
         upload.single('document')(req, res, (err) => {
             if (err) {

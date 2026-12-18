@@ -3,7 +3,10 @@ const path = require('path');
 const crypto = require('crypto');
 const archiver = require('archiver');
 const unzipper = require('unzipper');
+const Database = require('better-sqlite3');
 const db = require('../config/db');
+
+const MAX_LOCAL_SAFETY_BACKUPS = 5;
 
 const INFO_FILE = path.resolve('./data/backup_info.json');
 const LOGS_FILE = path.resolve('./data/backup_logs.txt');
@@ -67,6 +70,49 @@ function isSqliteFile(filePath) {
         fs.closeSync(fd);
         return buffer.toString('utf8', 0, 15) === 'SQLite format 3';
     } catch (e) { return false; }
+}
+
+// ── Run SQLite PRAGMA integrity_check on a candidate DB file ──────────────────
+function verifySqliteIntegrity(dbFilePath) {
+    let probeDb = null;
+    try {
+        probeDb = new Database(dbFilePath, { readonly: true, fileMustExist: true });
+        const rows = probeDb.pragma('integrity_check');
+        if (!Array.isArray(rows) || rows.length === 0) {
+            return { ok: false, reason: 'Empty integrity_check result.' };
+        }
+        const firstVal = rows[0]?.integrity_check;
+        if (rows.length === 1 && String(firstVal).toLowerCase() === 'ok') {
+            return { ok: true };
+        }
+        return { ok: false, reason: String(firstVal || 'Database corruption detected.') };
+    } catch (err) {
+        return { ok: false, reason: err.message || 'Unable to open SQLite database.' };
+    } finally {
+        try { probeDb?.close(); } catch (_) {}
+    }
+}
+
+// ── Prune old local pre_restore_*.db safety backups (keep latest N) ───────────
+function pruneOldSafetyBackups(dataDir, keepCount = MAX_LOCAL_SAFETY_BACKUPS) {
+    try {
+        if (!fs.existsSync(dataDir)) return;
+        const files = fs.readdirSync(dataDir)
+            .filter((name) => /^pre_restore_\d+\.db$/i.test(name))
+            .map((name) => {
+                const fullPath = path.join(dataDir, name);
+                const stat = fs.statSync(fullPath);
+                return { name, fullPath, mtimeMs: stat.mtimeMs };
+            })
+            .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+        for (const stale of files.slice(keepCount)) {
+            safeRemoveFileSync(stale.fullPath);
+            console.log(`[Backup] Pruned old safety backup: ${stale.name}`);
+        }
+    } catch (err) {
+        console.warn('[Backup] Failed pruning old safety backups:', err.message);
+    }
 }
 
 // ── GET /api/backup/info ──────────────────────────────────────────────────────
@@ -145,6 +191,7 @@ exports.downloadBackup = async (req, res) => {
         // Cleanup temp DB after stream finishes
         res.on('finish', () => {
             safeRemoveFileSync(tempDbPath);
+            pruneOldSafetyBackups(dataDir);
             logActivity('backup');
         });
 
@@ -180,9 +227,17 @@ exports.restoreBackup = async (req, res) => {
                 safeRemoveFileSync(filePath);
                 return res.status(400).json({ message: 'Invalid SQLite file.' });
             }
-            console.log('[Backup] Legacy DB-only restore…');
+            const integrity = verifySqliteIntegrity(filePath);
+            if (!integrity.ok) {
+                safeRemoveFileSync(filePath);
+                return res.status(400).json({
+                    message: `Backup database failed SQLite integrity check: ${integrity.reason}`,
+                });
+            }
+            console.log('[Backup] Legacy DB-only restore… (integrity_check OK)');
             const safetyPath = path.resolve('./data', `pre_restore_${Date.now()}.db`);
             await db.backup(safetyPath);
+            pruneOldSafetyBackups(path.resolve('./data'));
 
             db.close();
             fs.copyFileSync(filePath, path.resolve('./data/tis_rms.db'));
@@ -270,6 +325,15 @@ exports.restoreBackup = async (req, res) => {
             safeRemoveFileSync(filePath);
             return res.status(400).json({ message: 'Backup database file is not a valid SQLite file.' });
         }
+        const integrity = verifySqliteIntegrity(extractedDbPath);
+        if (!integrity.ok) {
+            safeRemoveDirSync(tempExtractDir);
+            safeRemoveFileSync(filePath);
+            return res.status(400).json({
+                message: `Backup database failed SQLite integrity check: ${integrity.reason}`,
+            });
+        }
+        console.log('[Backup] SQLite PRAGMA integrity_check passed ✓');
         if (manifest.db_checksum_sha256) {
             const actualChecksum = await sha256File(extractedDbPath);
             if (actualChecksum !== manifest.db_checksum_sha256) {
@@ -284,6 +348,7 @@ exports.restoreBackup = async (req, res) => {
         const safetyPath = path.resolve('./data', `pre_restore_${Date.now()}.db`);
         console.log(`[Backup] Creating safety backup → ${safetyPath}`);
         await db.backup(safetyPath);
+        pruneOldSafetyBackups(path.resolve('./data'));
 
         // 5. Close DB + overwrite
         console.log('[Backup] Closing DB and restoring…');

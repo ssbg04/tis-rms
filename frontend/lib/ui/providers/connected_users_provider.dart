@@ -83,6 +83,7 @@ class HeartbeatService {
     );
 
     socket.on('session_revoked', (payload) async {
+      if (SessionExpiredDialog.isSuppressed) return;
       debugPrint('[HeartbeatService] Received session_revoked: $payload');
       String? message;
       if (payload is Map && payload['message'] != null) {

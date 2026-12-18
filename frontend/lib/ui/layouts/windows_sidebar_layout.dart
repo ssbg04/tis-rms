@@ -36,6 +36,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:window_manager/window_manager.dart';
 import '../screens/capstone_members/capstone_members_screen.dart';
 import '../screens/documentation/documentation_screen.dart';
+import '../shared/dialogs/command_palette_dialog.dart';
 import '../shared/dialogs/disconnected_dialog.dart';
 
 // Dummy screen for placeholders
@@ -182,6 +183,16 @@ class _WindowsSidebarLayoutState extends ConsumerState<WindowsSidebarLayout>
     super.dispose();
   }
 
+  void _openCommandPalette() {
+    CommandPaletteDialog.show(
+      context,
+      userRole: widget.userRole,
+      availableTabs: _navTabLabels,
+      onSelectTab: _selectTab,
+      onToggleSidebar: () => setState(() => _isMinimized = !_isMinimized),
+    );
+  }
+
   bool _handleGlobalKeyEvent(KeyEvent event) {
     if (event is! KeyDownEvent || !mounted) return false;
     final route = ModalRoute.of(context);
@@ -196,6 +207,10 @@ class _WindowsSidebarLayoutState extends ConsumerState<WindowsSidebarLayout>
     }
 
     final key = event.logicalKey;
+    if (key == LogicalKeyboardKey.keyK) {
+      _openCommandPalette();
+      return true;
+    }
     if (key == LogicalKeyboardKey.keyB) {
       setState(() => _isMinimized = !_isMinimized);
       return true;
@@ -225,7 +240,7 @@ class _WindowsSidebarLayoutState extends ConsumerState<WindowsSidebarLayout>
         id: 'welcome',
         title: 'Welcome to TIS RMS',
         description:
-            'Take a quick tour of the workspace. On Windows, you can also press Ctrl+1–Ctrl+8 to switch tabs and Ctrl+B to collapse or expand the sidebar.',
+            'Take a quick tour of the workspace. On Windows, press Ctrl+K for Quick Search & Commands, Ctrl+1–Ctrl+8 to switch tabs, and Ctrl+B to collapse or expand the sidebar.',
         icon: Icons.waving_hand_rounded,
       ),
       TourStep(
@@ -696,6 +711,7 @@ class _WindowsSidebarLayoutState extends ConsumerState<WindowsSidebarLayout>
                             return Column(
                               children: [
                                 _buildSidebarHeader(context, showExpanded),
+                                _buildQuickSearchButton(context, showExpanded),
                                 const SizedBox(height: 4),
                                 Expanded(
                                   child: ListView.builder(
@@ -765,6 +781,96 @@ class _WindowsSidebarLayoutState extends ConsumerState<WindowsSidebarLayout>
             ],
           ),
         ),
+    );
+  }
+
+  Widget _buildQuickSearchButton(BuildContext context, bool showExpanded) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final muted = isDark ? AppColors.darkTextSecondary : AppColors.textSecondary;
+    final fill = isDark ? AppColors.darkSurface2 : const Color(0xFFF3F5F4);
+    final border = isDark ? AppColors.darkBorder : Colors.grey.shade300;
+
+    if (!showExpanded) {
+      return Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Tooltip(
+          message: 'Quick Search (Ctrl+K)',
+          waitDuration: const Duration(milliseconds: 300),
+          child: Material(
+            color: fill,
+            borderRadius: BorderRadius.circular(8),
+            child: InkWell(
+              onTap: _openCommandPalette,
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                width: 40,
+                height: 36,
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(8),
+                  border: Border.all(color: border),
+                ),
+                child: Icon(Icons.search_rounded, size: 18, color: muted),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 0, 12, 6),
+      child: Material(
+        color: fill,
+        borderRadius: BorderRadius.circular(9),
+        child: InkWell(
+          onTap: _openCommandPalette,
+          borderRadius: BorderRadius.circular(9),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: border),
+            ),
+            child: Row(
+              children: [
+                Icon(Icons.search_rounded, size: 16, color: muted),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Quick search…',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: muted,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 5,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: isDark ? AppColors.darkSurfaceCard : Colors.white,
+                    borderRadius: BorderRadius.circular(5),
+                    border: Border.all(color: border),
+                  ),
+                  child: Text(
+                    'Ctrl+K',
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: muted,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 

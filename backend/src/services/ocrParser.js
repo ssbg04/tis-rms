@@ -1,9 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const ExcelJS = require('exceljs');
-const { execFile } = require('child_process');
-const util = require('util');
-const execFileAsync = util.promisify(execFile);
+const { renderPdfPageToPng, runLocalOcr } = require('./pdfOcrEngine');
 
 // ==========================================
 // SF9 PARSER (Report Card)
@@ -531,66 +529,27 @@ exports.extractTextFromFile = async (filePath, originalName = '', mimeType = '')
     let tempPngPath = null;
 
     if (isPdf) {
-        console.log('[ocrParser] PDF detected. Spawning Ghostscript to convert page 1 to PNG...');
+        console.log('[ocrParser] PDF detected. Converting page 1 to PNG (MuPDF / Ghostscript)...');
         const saveDirectory = path.resolve('./uploads/temp_ocr/');
         if (!fs.existsSync(saveDirectory)) {
             fs.mkdirSync(saveDirectory, { recursive: true });
         }
         tempPngPath = path.join(saveDirectory, `temp_ocr_${Date.now()}_${Math.floor(Math.random() * 1000)}.png`);
-        const gsArgs = [
-            '-dQUIET', '-dSAFER', '-dBATCH', '-dNOPAUSE', '-dNOPROMPT',
-            '-sDEVICE=png16m',
-            '-dTextAlphaBits=4', '-dGraphicsAlphaBits=4',
-            '-r300',
-            '-dFirstPage=1', '-dLastPage=1',
-            `-sOutputFile=${tempPngPath}`,
-            filePath
-        ];
-        const isWindows = process.platform === 'win32';
-        const gsExecOpts = { timeout: 30000 };
         try {
-            if (isWindows) {
-                try {
-                    await execFileAsync('gswin64c', gsArgs, gsExecOpts);
-                } catch (err) {
-                    if (err.code === 'ENOENT') {
-                        try {
-                            await execFileAsync('gs', gsArgs, gsExecOpts);
-                        } catch (fallbackErr) {
-                            await execFileAsync('gswin32c', gsArgs, gsExecOpts);
-                        }
-                    } else throw err;
-                }
-            } else {
-                await execFileAsync('gs', gsArgs, gsExecOpts);
-            }
+            const pdfEngine = await renderPdfPageToPng(filePath, tempPngPath, 300, 1, 30000);
+            console.log(`[ocrParser] PDF page 1 rendered using ${pdfEngine}.`);
             imagePathToScan = tempPngPath;
         } catch (err) {
-            console.error('[ocrParser] Ghostscript conversion failed:', err.message);
+            console.error('[ocrParser] PDF to PNG conversion failed:', err.message);
             throw new Error('Failed to convert PDF to image for OCR: ' + err.message);
         }
     }
 
     try {
-        console.log('[ocrParser] Running Native Tesseract on image:', imagePathToScan);
-        const candidateTessDirs = [
-            path.join(__dirname, '..', 'tesseract', 'tessdata'),
-            path.join(__dirname, '..', '..', 'tesseract', 'tessdata'),
-            path.join(__dirname, '..', '..', '..', 'tesseract', 'tessdata'),
-            path.join(process.cwd(), 'tesseract', 'tessdata'),
-            path.join(process.cwd(), 'app', 'tesseract', 'tessdata')
-        ];
-        const defaultTessData = candidateTessDirs.find(p => fs.existsSync(p)) || candidateTessDirs[0];
-        const tessEnv = {
-            ...process.env,
-            TESSDATA_PREFIX: process.env.TESSDATA_PREFIX || defaultTessData
-        };
-        const result = await execFileAsync('tesseract', [
-            imagePathToScan,
-            'stdout',
-            '-l', 'eng'
-        ], { env: tessEnv, maxBuffer: 1024 * 1024 * 10 });
-        text = result.stdout || '';
+        console.log('[ocrParser] Running local OCR on image:', imagePathToScan);
+        const ocrRes = await runLocalOcr(imagePathToScan);
+        console.log(`[ocrParser] Initial OCR completed via ${ocrRes.engine}.`);
+        text = ocrRes.text || '';
 
         // Auto-rotation fallback: check if initial text parsed key fields
         let bestText = text;
@@ -608,12 +567,8 @@ exports.extractTextFromFile = async (filePath, originalName = '', mimeType = '')
                 const rotPath = path.join(saveDirectory, `rot_${angle}_${Date.now()}_${Math.floor(Math.random() * 1000)}.jpg`);
                 try {
                     await rotateImage(imagePathToScan, angle, rotPath);
-                    const rotResult = await execFileAsync('tesseract', [
-                        rotPath,
-                        'stdout',
-                        '-l', 'eng'
-                    ], { env: tessEnv, maxBuffer: 1024 * 1024 * 10 });
-                    const rotText = rotResult.stdout || '';
+                    const rotResult = await runLocalOcr(rotPath);
+                    const rotText = rotResult.text || '';
                     const rSF9 = exports.parseSF9(rotText);
                     const rSF10 = exports.parseSF10(rotText);
                     const rotScore = Math.max(evalParseScore(rSF9), evalParseScore(rSF10));

@@ -2,6 +2,7 @@ const db = require('../config/db');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 
 // ── Storage root for template files ──────────────────────────────────────────
 const isBundled = path.basename(__dirname) === 'dist';
@@ -13,14 +14,44 @@ if (!fs.existsSync(TEMPLATES_DIR)) {
     fs.mkdirSync(TEMPLATES_DIR, { recursive: true });
 }
 
-// ── Multer config ─────────────────────────────────────────────────────────────
+// Clean up any leftover empty legacy 'new' folder
+try {
+    const legacyNewDir = path.join(TEMPLATES_DIR, 'new');
+    if (fs.existsSync(legacyNewDir) && fs.readdirSync(legacyNewDir).length === 0) {
+        fs.rmdirSync(legacyNewDir);
+    }
+} catch (_) {}
+
+function getTemplateFolderName(templateId, templateName) {
+    const safeName = String(templateName || '')
+        .replace(/[<>:"/\\|?*\x00-\x1F]/g, '')
+        .replace(/\s+/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^[._]+|[._]+$/g, '')
+        .slice(0, 60);
+    return safeName ? `${templateId}_${safeName}` : String(templateId);
+}
+
+function moveFileSafe(srcPath, destPath) {
+    if (srcPath === destPath) return;
+    try {
+        fs.renameSync(srcPath, destPath);
+    } catch (err) {
+        if (err.code === 'EXDEV') {
+            fs.copyFileSync(srcPath, destPath);
+            fs.unlinkSync(srcPath);
+        } else {
+            throw err;
+        }
+    }
+}
+
+// ── Multer config (stage in OS temp dir so no stray 'new/' folder is created) ──
+const UPLOAD_STAGE_DIR = path.join(os.tmpdir(), 'tis_rms_template_uploads');
 const storage = multer.diskStorage({
     destination: (req, file, cb) => {
-        const templateId = req.params.id || req.body.templateId || 'new';
-        const dir = path.join(TEMPLATES_DIR, String(templateId));
-        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-        req._templateUploadDir = dir;
-        cb(null, dir);
+        if (!fs.existsSync(UPLOAD_STAGE_DIR)) fs.mkdirSync(UPLOAD_STAGE_DIR, { recursive: true });
+        cb(null, UPLOAD_STAGE_DIR);
     },
     filename: (req, file, cb) => {
         const ext = path.extname(file.originalname);
@@ -157,11 +188,11 @@ exports.createTemplate = (req, res) => {
 
         // If a file was uploaded, create Version 1
         if (req.file) {
-            // Move file from 'new' dir to real template dir
-            const newDir = path.join(TEMPLATES_DIR, String(templateId));
+            const folderName = getTemplateFolderName(templateId, name);
+            const newDir = path.join(TEMPLATES_DIR, folderName);
             if (!fs.existsSync(newDir)) fs.mkdirSync(newDir, { recursive: true });
             const destPath = path.join(newDir, req.file.filename);
-            fs.renameSync(req.file.path, destPath);
+            moveFileSafe(req.file.path, destPath);
 
             const fileSize = fs.existsSync(destPath) ? fs.statSync(destPath).size : null;
 
@@ -215,7 +246,7 @@ exports.uploadTemplateVersion = (req, res) => {
 
     try {
         const templateId = parseInt(req.params.id, 10);
-        const template = db.prepare('SELECT id FROM document_templates WHERE id = ?').get(templateId);
+        const template = db.prepare('SELECT id, name FROM document_templates WHERE id = ?').get(templateId);
         if (!template) {
             fs.unlinkSync(req.file.path);
             return res.status(404).json({ message: 'Template not found' });
@@ -227,11 +258,13 @@ exports.uploadTemplateVersion = (req, res) => {
         ).get(templateId);
         const nextVersion = (lastVersion?.max_v ?? 0) + 1;
 
-        // Move file to correct location
-        const destDir = path.join(TEMPLATES_DIR, String(templateId));
+        // Move file to readable template folder (or reuse existing legacy numeric folder if already present)
+        const legacyDir = path.join(TEMPLATES_DIR, String(templateId));
+        const namedDir = path.join(TEMPLATES_DIR, getTemplateFolderName(templateId, template.name));
+        const destDir = (!fs.existsSync(namedDir) && fs.existsSync(legacyDir)) ? legacyDir : namedDir;
         if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
         const destPath = path.join(destDir, req.file.filename);
-        if (req.file.path !== destPath) fs.renameSync(req.file.path, destPath);
+        moveFileSafe(req.file.path, destPath);
 
         const fileSize = fs.existsSync(destPath) ? fs.statSync(destPath).size : null;
 

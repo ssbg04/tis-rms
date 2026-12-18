@@ -384,20 +384,22 @@ class ApiConstants {
               await prefs.remove('rememberMe');
             } catch (_) {}
 
-            final dialogTitle = isDeactivated
-                ? 'Account Deactivated'
-                : (isRevoked ? 'Signed Out' : null);
-            final dialogMessage = (isDeactivated || isRevoked)
-                ? data['message']?.toString()
-                : null;
+            if (!SessionExpiredDialog.isSuppressed) {
+              final dialogTitle = isDeactivated
+                  ? 'Account Deactivated'
+                  : (isRevoked ? 'Signed Out' : null);
+              final dialogMessage = (isDeactivated || isRevoked)
+                  ? data['message']?.toString()
+                  : null;
 
-            // Trigger non-technical re-login modal and navigate to LoginScreen
-            Future.microtask(() {
-              SessionExpiredDialog.show(
-                title: dialogTitle,
-                message: dialogMessage,
-              );
-            });
+              // Trigger non-technical re-login modal and navigate to LoginScreen
+              Future.microtask(() {
+                SessionExpiredDialog.show(
+                  title: dialogTitle,
+                  message: dialogMessage,
+                );
+              });
+            }
           }
 
           return handler.next(err);
