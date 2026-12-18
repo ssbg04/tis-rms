@@ -23,11 +23,19 @@ function setupSystemEnvironment() {
             path.join(process.cwd(), 'app')
         ];
 
+        let mupdfPath = '';
+        let rapidOcrPath = '';
         let gsPath = '';
         let tessPath = '';
         let localTessData = '';
 
         for (const dir of candidateDirs) {
+            const checkMu = path.join(dir, 'mupdf');
+            if (!mupdfPath && fs.existsSync(checkMu)) mupdfPath = checkMu;
+
+            const checkRapid = path.join(dir, 'rapidocr');
+            if (!rapidOcrPath && fs.existsSync(checkRapid)) rapidOcrPath = checkRapid;
+
             const checkGs = path.join(dir, 'ghostscript', 'bin');
             if (!gsPath && fs.existsSync(checkGs)) gsPath = checkGs;
 
@@ -38,17 +46,16 @@ function setupSystemEnvironment() {
             if (!localTessData && fs.existsSync(checkData)) localTessData = checkData;
         }
 
-        if (!gsPath) gsPath = path.join(__dirname, '..', 'ghostscript', 'bin');
-        if (!tessPath) tessPath = path.join(__dirname, '..', 'tesseract');
-        if (!localTessData) localTessData = path.join(tessPath, 'tessdata');
-        
-        process.env.PATH = `${gsPath}${path.delimiter}${tessPath}${path.delimiter}${process.env.PATH}`;
+        const extraPaths = [mupdfPath, rapidOcrPath, gsPath, tessPath].filter(Boolean);
+        if (extraPaths.length > 0) {
+            process.env.PATH = `${extraPaths.join(path.delimiter)}${path.delimiter}${process.env.PATH}`;
+        }
 
-        if (fs.existsSync(localTessData)) {
+        if (localTessData && fs.existsSync(localTessData)) {
             process.env.TESSDATA_PREFIX = localTessData;
         }
 
-        console.log('[System Setup] Windows environment configured using bundled Ghostscript & Tesseract binaries.');
+        console.log('[System Setup] Windows environment configured for bundled OCR/PDF engines (MuPDF / RapidOCR / fallback).');
     } else if (isLinux) {
         // LINUX / UBUNTU: Check and use system installed packages
         const ubuntuOneLiner = 'sudo apt-get update && sudo apt-get install -y ghostscript tesseract-ocr tesseract-ocr-eng libtesseract-dev';

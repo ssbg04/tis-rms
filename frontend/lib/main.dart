@@ -9,7 +9,6 @@ import 'package:window_manager/window_manager.dart';
 
 // UI Imports
 import 'ui/screens/splash/splash_screen.dart';
-import 'ui/shared/widgets/global_connectivity_banner.dart';
 import 'core/navigation/navigation_service.dart';
 // Core Imports
 import 'core/network/api_constants.dart';
@@ -164,17 +163,7 @@ class TisRmsApp extends ConsumerWidget {
               curve: Curves.easeInOutCubic,
               color: Theme.of(context).scaffoldBackgroundColor,
               child: SafeArea(
-                child: Stack(
-                  children: [
-                    child!,
-                    const Positioned(
-                      top: 0,
-                      left: 0,
-                      right: 0,
-                      child: GlobalConnectivityBanner(),
-                    ),
-                  ],
-                ),
+                child: child!,
               ),
             ),
           );

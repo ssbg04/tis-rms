@@ -202,6 +202,7 @@ jobs:
         with:
           name: windows-installer
           path: installers/TIS_RMS_Client_Setup_*.exe
+          retention-days: 1
           if-no-files-found: error
 
   # ============================================================
@@ -367,6 +368,7 @@ jobs:
         with:
           name: android-apks
           path: installers/TIS_RMS_*.apk
+          retention-days: 1
           if-no-files-found: error
 
   # ============================================================

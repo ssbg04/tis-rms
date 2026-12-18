@@ -37,6 +37,7 @@ const backupRoutes = require('./src/routes/backup');
 const serverRoutes = require('./src/routes/server.routes');
 const settingsRoutes = require('./src/routes/settings');
 const templateRoutes = require('./src/routes/templates');
+const updateRoutes = require('./src/routes/updates');
 
 const app = express();
 const server = http.createServer(app);
@@ -51,23 +52,40 @@ initSchema();
 // Middleware
 const corsOrigins = (process.env.CORS_ORIGINS || '')
     .split(',')
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().toLowerCase())
     .filter(Boolean);
 
-if (corsOrigins.length > 0) {
-    app.use(cors({
-        origin(origin, callback) {
-            if (!origin || corsOrigins.includes(origin)) {
-                return callback(null, true);
-            }
-            const err = new Error('Not allowed by CORS');
-            err.status = 403;
-            return callback(err);
-        }
-    }));
-} else {
-    app.use(cors());
+let publicHost = '';
+try {
+    if (process.env.PUBLIC_URL) publicHost = new URL(process.env.PUBLIC_URL).hostname.toLowerCase();
+} catch (_) {}
+
+function isAllowedDefaultOrigin(origin) {
+    if (!origin) return true; // Native desktop/mobile/WPF clients
+    try {
+        const host = new URL(origin).hostname.toLowerCase();
+        if (host === 'localhost' || host === '127.0.0.1' || host === '::1') return true;
+        if (publicHost && (host === publicHost || host.endsWith('.' + publicHost))) return true;
+        if (host === 'tisrms.de5.net' || host.endsWith('.tisrms.de5.net')) return true;
+        if (host.endsWith('.trycloudflare.com')) return true;
+        if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[0-1])\.)/.test(host)) return true;
+    } catch (_) {}
+    return false;
 }
+
+app.use(cors({
+    origin(origin, callback) {
+        if (!origin) return callback(null, true);
+        if (corsOrigins.length > 0) {
+            if (corsOrigins.includes(origin.toLowerCase())) return callback(null, true);
+        } else if (isAllowedDefaultOrigin(origin)) {
+            return callback(null, true);
+        }
+        const err = new Error('Not allowed by CORS');
+        err.status = 403;
+        return callback(err);
+    }
+}));
 
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 app.use((req, res, next) => {
@@ -189,6 +207,7 @@ app.use('/api/backup', backupRoutes);
 app.use('/api/server', serverRoutes);
 app.use('/api/settings', settingsRoutes);
 app.use('/api/templates', templateRoutes);
+app.use('/api/updates', updateRoutes);
 
 function getServerLanIps() {
     const ips = new Set();

@@ -12,6 +12,7 @@ import 'reports_provider.dart';
 import 'connected_users_provider.dart';
 import '../../core/services/foreground_sync_service.dart';
 import '../../core/services/fcm_service.dart';
+import '../shared/dialogs/session_expired_dialog.dart';
 
 final authRepositoryProvider = Provider<AuthRepository>(
   (ref) => AuthRepository(),
@@ -37,6 +38,7 @@ class AuthNotifier extends AsyncNotifier<UserModel?> {
   }
 
   void _completeSessionStart(UserModel user) {
+    SessionExpiredDialog.resetSuppression();
     state = AsyncData(user);
     ref.read(heartbeatServiceProvider).start(user);
     ForegroundSyncService.start();
@@ -187,6 +189,7 @@ class AuthNotifier extends AsyncNotifier<UserModel?> {
       final repository = ref.read(authRepositoryProvider);
       final user = await repository.tryAutoLogin();
       if (user != null) {
+        SessionExpiredDialog.resetSuppression();
         state = AsyncData(user);
         ref.read(heartbeatServiceProvider).start(user);
         ForegroundSyncService.start();
@@ -199,6 +202,7 @@ class AuthNotifier extends AsyncNotifier<UserModel?> {
   }
 
   Future<void> logout() async {
+    SessionExpiredDialog.suppress();
     ref.read(heartbeatServiceProvider).stop();
     ForegroundSyncService.stop();
     await FcmService.unregisterToken();

@@ -1,4 +1,5 @@
 import 'dart:io' show Platform, File, Directory, Process, ProcessStartMode, exit;
+import 'package:crypto/crypto.dart' show sha256;
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart' show debugPrint, kIsWeb;
@@ -9,6 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:window_manager/window_manager.dart';
+import '../network/api_constants.dart';
 
 /// Structured information about an available app update.
 class AppUpdateInfo {
@@ -19,6 +21,9 @@ class AppUpdateInfo {
   final String releaseNotes;
   final String htmlUrl;
   final String? downloadUrl;
+  final String? fallbackDownloadUrl;
+  final String? expectedSha256;
+  final bool isLanCached;
   final String? assetName;
   final String? architecture;
   final DateTime? publishedAt;
@@ -31,6 +36,9 @@ class AppUpdateInfo {
     required this.releaseNotes,
     required this.htmlUrl,
     this.downloadUrl,
+    this.fallbackDownloadUrl,
+    this.expectedSha256,
+    this.isLanCached = false,
     this.assetName,
     this.architecture,
     this.publishedAt,
@@ -108,7 +116,7 @@ class AppUpdateService {
         debugPrint('[AppUpdateService] PackageInfo failed, using fallback $defaultFallbackVersion: $e');
       }
 
-      // 2. Fetch latest release from GitHub Releases API
+      // 2. Fetch latest release: try local TIS RMS Server LAN cache first, fall back to GitHub Releases API
       final dio = Dio(
         BaseOptions(
           connectTimeout: timeout,
@@ -120,12 +128,33 @@ class AppUpdateService {
         ),
       );
 
-      final response = await dio.get<Map<String, dynamic>>(_repoReleasesUrl);
-      if (response.statusCode != 200 || response.data == null) {
-        return null;
+      Map<String, dynamic>? data;
+      try {
+        final serverBase = ApiConstants.baseUrl;
+        if (serverBase.startsWith('http')) {
+          final lanRes = await dio.get<Map<String, dynamic>>(
+            '$serverBase/updates/latest',
+            options: Options(
+              sendTimeout: const Duration(seconds: 3),
+              receiveTimeout: const Duration(seconds: 4),
+            ),
+          );
+          if (lanRes.statusCode == 200 && lanRes.data != null) {
+            data = lanRes.data;
+          }
+        }
+      } catch (e) {
+        debugPrint('[AppUpdateService] LAN update metadata check skipped, falling back to GitHub: $e');
       }
 
-      final data = response.data!;
+      if (data == null) {
+        final response = await dio.get<Map<String, dynamic>>(_repoReleasesUrl);
+        if (response.statusCode != 200 || response.data == null) {
+          return null;
+        }
+        data = response.data!;
+      }
+
       final rawTagName = (data['tag_name'] as String? ?? '').trim();
       if (rawTagName.isEmpty) return null;
 
@@ -139,6 +168,9 @@ class AppUpdateService {
 
       // 3. Resolve platform- and architecture-specific download asset
       String? downloadUrl;
+      String? fallbackDownloadUrl;
+      String? expectedSha256;
+      bool isLanCached = false;
       String? assetName;
       String? detectedArch;
 
@@ -146,16 +178,15 @@ class AppUpdateService {
       final isWindows = !kIsWeb && Platform.isWindows;
       final isAndroid = !kIsWeb && Platform.isAndroid;
 
+      Map<String, dynamic>? chosenAsset;
+
       if (isWindows) {
         detectedArch = 'x64';
         for (final asset in assets) {
           if (asset is Map<String, dynamic>) {
             final name = (asset['name'] as String? ?? '').toLowerCase();
-            final browserUrl = asset['browser_download_url'] as String?;
-
             if (name.endsWith('.exe')) {
-              downloadUrl = browserUrl;
-              assetName = asset['name'] as String?;
+              chosenAsset = asset;
               break;
             }
           }
@@ -229,8 +260,22 @@ class AppUpdateService {
         }
 
         if (selectedAsset.isNotEmpty) {
-          downloadUrl = selectedAsset['browser_download_url'] as String?;
-          assetName = selectedAsset['name'] as String?;
+          chosenAsset = selectedAsset;
+        }
+      }
+
+      if (chosenAsset != null) {
+        final browserUrl = chosenAsset['browser_download_url'] as String?;
+        final lanPath = chosenAsset['lan_download_path'] as String?;
+        assetName = chosenAsset['name'] as String?;
+        expectedSha256 = chosenAsset['sha256'] as String?;
+        isLanCached = chosenAsset['cached'] == true;
+
+        if (lanPath != null && lanPath.isNotEmpty && ApiConstants.baseUrl.startsWith('http')) {
+          downloadUrl = '${ApiConstants.baseUrl}$lanPath';
+          fallbackDownloadUrl = browserUrl;
+        } else {
+          downloadUrl = browserUrl;
         }
       }
 
@@ -244,7 +289,7 @@ class AppUpdateService {
         currentBuild: currentBuild,
       );
 
-      return AppUpdateInfo(
+      final info = AppUpdateInfo(
         currentVersion: currentVersion,
         latestVersion: rawTagName,
         hasUpdate: hasUpdate,
@@ -252,10 +297,20 @@ class AppUpdateService {
         releaseNotes: releaseNotes,
         htmlUrl: htmlUrl,
         downloadUrl: downloadUrl,
+        fallbackDownloadUrl: fallbackDownloadUrl,
+        expectedSha256: expectedSha256,
+        isLanCached: isLanCached,
         assetName: assetName,
         architecture: detectedArch,
         publishedAt: publishedAt,
       );
+
+      // Quietly pre-download the installer in the background so "Install Now" is instant
+      if (hasUpdate && !kIsWeb && (isWindows || isAndroid)) {
+        preDownloadInBackground(info);
+      }
+
+      return info;
     } catch (e) {
       debugPrint('[AppUpdateService] Update check failed: $e');
       return null;
@@ -297,11 +352,72 @@ class AppUpdateService {
     return false;
   }
 
-  /// Downloads the update installer file directly in-app with progress reporting.
-  /// Does not redirect to GitHub or Chrome.
+  static final Map<String, String> _preDownloadedPaths = <String, String>{};
+  static final Map<String, Future<String?>> _inFlightPreDownloads = <String, Future<String?>>{};
+
+  /// Returns the local path if [info] has already been pre-downloaded and verified on disk.
+  static Future<String?> getPreDownloadedFilePath(AppUpdateInfo info) async {
+    if (kIsWeb) return null;
+    final cachedPath = _preDownloadedPaths[info.latestVersion];
+    if (cachedPath != null && await File(cachedPath).exists()) {
+      return cachedPath;
+    }
+    return null;
+  }
+
+  /// Quietly downloads and verifies [info] in the background without interrupting the user.
+  static Future<String?> preDownloadInBackground(AppUpdateInfo info) {
+    if (kIsWeb) return Future.value(null);
+    final url = info.downloadUrl;
+    final assetName = info.assetName;
+    if (url == null || url.isEmpty || assetName == null || assetName.isEmpty) {
+      return Future.value(null);
+    }
+    if (_preDownloadedPaths.containsKey(info.latestVersion)) {
+      return getPreDownloadedFilePath(info);
+    }
+    if (_inFlightPreDownloads.containsKey(info.latestVersion)) {
+      return _inFlightPreDownloads[info.latestVersion]!;
+    }
+
+    final future = () async {
+      try {
+        final savedPath = await downloadUpdateFile(
+          downloadUrl: url,
+          fallbackDownloadUrl: info.fallbackDownloadUrl,
+          expectedSha256: info.expectedSha256,
+          fileName: assetName,
+          onProgress: (_, _) {},
+        );
+        _preDownloadedPaths[info.latestVersion] = savedPath;
+        debugPrint('[AppUpdateService] Background pre-download ready: $savedPath');
+        return savedPath;
+      } catch (e) {
+        debugPrint('[AppUpdateService] Background pre-download skipped: $e');
+        return null;
+      } finally {
+        _inFlightPreDownloads.remove(info.latestVersion);
+      }
+    }();
+
+    _inFlightPreDownloads[info.latestVersion] = future;
+    return future;
+  }
+
+  static Future<bool> _verifyFileSha256(String filePath, String expectedHex) async {
+    final normalized = expectedHex.trim().toLowerCase();
+    if (!RegExp(r'^[a-f0-9]{64}$').hasMatch(normalized)) return true;
+    final digest = await sha256.bind(File(filePath).openRead()).first;
+    return digest.toString().toLowerCase() == normalized;
+  }
+
+  /// Downloads the update installer file directly in-app with progress reporting,
+  /// LAN-to-GitHub fallback, and SHA-256 verification when provided.
   /// Returns the absolute path to the downloaded file.
   static Future<String> downloadUpdateFile({
     required String downloadUrl,
+    String? fallbackDownloadUrl,
+    String? expectedSha256,
     required String fileName,
     required void Function(int received, int total) onProgress,
     CancelToken? cancelToken,
@@ -368,13 +484,45 @@ class AppUpdateService {
       } catch (_) {}
     }
 
-    await dio.download(
-      downloadUrl,
-      savePath,
-      onReceiveProgress: onProgress,
-      cancelToken: cancelToken,
-      deleteOnError: true,
-    );
+    Response<dynamic> response;
+    try {
+      response = await dio.download(
+        downloadUrl,
+        savePath,
+        onReceiveProgress: onProgress,
+        cancelToken: cancelToken,
+        deleteOnError: true,
+      );
+    } catch (e) {
+      if (cancelToken?.isCancelled == true ||
+          fallbackDownloadUrl == null ||
+          fallbackDownloadUrl.isEmpty ||
+          fallbackDownloadUrl == downloadUrl) {
+        rethrow;
+      }
+      debugPrint('[AppUpdateService] Primary update download failed, falling back to GitHub: $e');
+      response = await dio.download(
+        fallbackDownloadUrl,
+        savePath,
+        onReceiveProgress: onProgress,
+        cancelToken: cancelToken,
+        deleteOnError: true,
+      );
+    }
+
+    final headerSha = response.headers.value('x-file-sha256');
+    final shaToVerify = (headerSha != null && headerSha.isNotEmpty)
+        ? headerSha
+        : expectedSha256;
+    if (shaToVerify != null && shaToVerify.isNotEmpty) {
+      final valid = await _verifyFileSha256(savePath, shaToVerify);
+      if (!valid) {
+        try {
+          await File(savePath).delete();
+        } catch (_) {}
+        throw Exception('Downloaded update failed SHA-256 integrity verification. Please retry.');
+      }
+    }
 
     return savePath;
   }
@@ -462,11 +610,20 @@ class AppUpdateService {
         throw Exception(result.message.isNotEmpty ? result.message : 'Failed to launch installer.');
       }
     } else if (!kIsWeb && Platform.isWindows) {
-      // Windows: launch installer detached, then cleanly close and exit the app
-      await Process.start(filePath, [], mode: ProcessStartMode.detached);
+      // Windows: launch Inno Setup silently with auto-close & auto-relaunch, then exit cleanly
+      await Process.start(
+        filePath,
+        const [
+          '/SILENT',
+          '/SUPPRESSMSGBOXES',
+          '/CLOSEAPPLICATIONS',
+          '/RESTARTAPPLICATIONS',
+        ],
+        mode: ProcessStartMode.detached,
+      );
 
-      // Brief pause to allow the installer window process to initialize
-      await Future.delayed(const Duration(milliseconds: 600));
+      // Brief pause to allow the installer process to initialize
+      await Future.delayed(const Duration(milliseconds: 500));
 
       try {
         await windowManager.destroy();

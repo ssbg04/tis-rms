@@ -18,9 +18,9 @@ class SettingsRepository {
         final map = data['data'] as Map<String, dynamic>;
         return map.map((key, value) => MapEntry(key, value.toString()));
       }
-      return {'auto_update_enrollment_from_sf': 'true'};
+      return {};
     } catch (e) {
-      return {'auto_update_enrollment_from_sf': 'true'};
+      return {};
     }
   }
 

@@ -2753,7 +2753,12 @@ class _AcademicStructureTabState extends ConsumerState<_AcademicStructureTab>
         );
       },
       loading: () => const Center(child: CircularProgressIndicator()),
-      error: (e, _) => Center(child: Text('Error: $e')),
+      error: (e, _) => Center(
+        child: AppErrorState.fromError(
+          error: e,
+          onRetry: () => ref.invalidate(sectionsListProvider),
+        ),
+      ),
     );
   }
 

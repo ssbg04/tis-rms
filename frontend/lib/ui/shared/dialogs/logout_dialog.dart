@@ -4,7 +4,9 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../../../core/services/haptic_service.dart';
 import '../../../core/services/sound_service.dart';
 import '../../providers/auth_provider.dart';
+import '../../providers/connected_users_provider.dart';
 import '../../screens/login/login_screen.dart';
+import 'session_expired_dialog.dart';
 
 /// A reusable function to show the logout confirmation and handle the logout process.
 Future<void> showLogoutConfirmationDialog(BuildContext context) async {
@@ -41,7 +43,15 @@ Future<void> showLogoutConfirmationDialog(BuildContext context) async {
                 // Capture navigator before the dialog is unmounted
                 final navigator = Navigator.of(context, rootNavigator: true);
 
-                // 1. Close the dialog immediately for responsiveness
+                // 1. Suppress session-expired modals immediately & stop heartbeat/socket
+                //    before navigating so trailing 401s or session_revoked events
+                //    never pop up a "Sign In Again" modal on top of LoginScreen.
+                SessionExpiredDialog.suppress();
+                ref
+                    .read(heartbeatServiceProvider)
+                    .stop(sendServerLogout: false);
+
+                // 2. Close the dialog immediately for responsiveness
                 navigator.pop();
 
                 // 2. Remove all saved credentials for security

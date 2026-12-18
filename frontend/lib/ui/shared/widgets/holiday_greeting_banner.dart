@@ -6,11 +6,13 @@ import '../../../core/utils/philippine_holiday_service.dart';
 class HolidayGreetingPill extends StatelessWidget {
   final DateTime? dateOverride;
   final bool compact;
+  final bool onBrandSurface;
 
   const HolidayGreetingPill({
     super.key,
     this.dateOverride,
     this.compact = false,
+    this.onBrandSurface = false,
   });
 
   @override
@@ -19,8 +21,15 @@ class HolidayGreetingPill extends StatelessWidget {
     if (holiday == null) return const SizedBox.shrink();
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final bgColor = holiday.primaryAccent.withValues(alpha: isDark ? 0.18 : 0.10);
-    final borderColor = holiday.primaryAccent.withValues(alpha: isDark ? 0.40 : 0.28);
+    final bgColor = onBrandSurface
+        ? Colors.white.withValues(alpha: 0.16)
+        : holiday.primaryAccent.withValues(alpha: isDark ? 0.18 : 0.10);
+    final borderColor = onBrandSurface
+        ? Colors.white.withValues(alpha: 0.30)
+        : holiday.primaryAccent.withValues(alpha: isDark ? 0.40 : 0.28);
+    final iconColor = onBrandSurface ? Colors.white : holiday.primaryAccent;
+    final textColor =
+        (onBrandSurface || isDark) ? Colors.white : holiday.primaryAccent;
 
     return Container(
       margin: EdgeInsets.only(top: compact ? 8 : 12),
@@ -39,7 +48,7 @@ class HolidayGreetingPill extends StatelessWidget {
           Icon(
             holiday.badgeIcon,
             size: compact ? 14 : 15,
-            color: holiday.primaryAccent,
+            color: iconColor,
           ),
           const SizedBox(width: 6),
           Flexible(
@@ -49,7 +58,7 @@ class HolidayGreetingPill extends StatelessWidget {
               style: TextStyle(
                 fontSize: compact ? 11.5 : 12.5,
                 fontWeight: FontWeight.w600,
-                color: isDark ? Colors.white : holiday.primaryAccent,
+                color: textColor,
               ),
             ),
           ),

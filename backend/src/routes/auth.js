@@ -3,7 +3,7 @@ const router = express.Router();
 const multer = require('multer');
 const authController = require('../controllers/authController');
 const { authenticateToken, authorizeRoles } = require('../middleware/auth');
-const { loginRateLimiter } = require('../middleware/loginRateLimiter');
+const { loginRateLimiter, otpRateLimiter } = require('../middleware/loginRateLimiter');
 
 const avatarUpload = multer({
     storage: multer.memoryStorage(),
@@ -38,9 +38,9 @@ router.post('/avatar', authenticateToken, optionalAvatarUpload, authController.u
 router.put('/change-password', authenticateToken, authController.changePassword);
 
 // Self-Service Password Reset via Email OTP
-router.post('/lookup-reset-options', loginRateLimiter, authController.lookupResetOptions);
-router.post('/send-email-otp', loginRateLimiter, authController.sendEmailOtp);
-router.post('/reset-password-email-otp', loginRateLimiter, authController.resetPasswordEmailOtp);
+router.post('/lookup-reset-options', otpRateLimiter, authController.lookupResetOptions);
+router.post('/send-email-otp', otpRateLimiter, authController.sendEmailOtp);
+router.post('/reset-password-email-otp', otpRateLimiter, authController.resetPasswordEmailOtp);
 
 // Admin-initiated Email Password Reset (Web Form & Completion)
 router.get('/reset-password-web', authController.resetPasswordWebPage);
@@ -73,8 +73,8 @@ router.post('/logout', authenticateToken, authController.logout);
 router.get('/login-logs', authenticateToken, authorizeRoles('admin'), authController.getLoginLogs);
 
 // Two-Factor Authentication (2FA: TOTP & Email OTP + Backup Codes)
-router.post('/2fa/verify-login', authController.verifyTwoFactorLogin);
-router.post('/2fa/resend-login-otp', authController.resendTwoFactorLoginOtp);
+router.post('/2fa/verify-login', otpRateLimiter, authController.verifyTwoFactorLogin);
+router.post('/2fa/resend-login-otp', otpRateLimiter, authController.resendTwoFactorLoginOtp);
 router.get('/2fa/status', authenticateToken, authController.getTwoFactorStatus);
 router.post('/2fa/totp/setup', authenticateToken, authController.setupTotp);
 router.post('/2fa/totp/confirm', authenticateToken, authController.confirmTotp);

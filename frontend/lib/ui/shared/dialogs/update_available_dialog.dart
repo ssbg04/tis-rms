@@ -57,6 +57,22 @@ class _UpdateDialogWidgetState extends State<_UpdateDialogWidget> {
   final bool _isWindows = !kIsWeb && Platform.isWindows;
   final bool _isAndroid = !kIsWeb && Platform.isAndroid;
 
+  @override
+  void initState() {
+    super.initState();
+    _checkPreDownloaded();
+  }
+
+  Future<void> _checkPreDownloaded() async {
+    final cachedPath =
+        await AppUpdateService.getPreDownloadedFilePath(widget.updateInfo);
+    if (!mounted || cachedPath == null) return;
+    setState(() {
+      _downloadedFilePath = cachedPath;
+      _downloadProgress = 1.0;
+    });
+  }
+
   String _formatBytes(int bytes) {
     if (bytes <= 0) return '0 MB';
     final mb = bytes / (1024 * 1024);
@@ -90,6 +106,8 @@ class _UpdateDialogWidgetState extends State<_UpdateDialogWidget> {
     try {
       final savedPath = await AppUpdateService.downloadUpdateFile(
         downloadUrl: downloadUrl,
+        fallbackDownloadUrl: info.fallbackDownloadUrl,
+        expectedSha256: info.expectedSha256,
         fileName: assetFileName,
         cancelToken: _cancelToken,
         onProgress: (received, total) {

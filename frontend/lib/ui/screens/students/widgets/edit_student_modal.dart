@@ -14,10 +14,9 @@ import '../../../providers/student_provider.dart';
 import '../../../providers/setup_provider.dart';
 import 'edit_enrollment_modal.dart';
 import 'student_csv_enrollment_modal.dart';
-import 'ocr_enrollment_validation_modal.dart';
 import 'student_form_helpers.dart';
 import '../../../shared/widgets/app_button_loader.dart';
-import '../../../shared/widgets/ocr_scanning_animation.dart';
+import '../../../shared/widgets/app_error_state.dart';
 import '../../../shared/widgets/adaptive_side_sheet.dart';
 
 class EditStudentModal extends ConsumerStatefulWidget {
@@ -53,7 +52,6 @@ class _EditStudentModalState extends ConsumerState<EditStudentModal> {
   late bool _is4ps;
 
   bool _isLoading = false;
-  bool _isOcrScanning = false;
   String? _errorMessage;
 
   late StudentModel _initialStudent;
@@ -327,14 +325,14 @@ class _EditStudentModalState extends ConsumerState<EditStudentModal> {
       await notifier.updateStudent(
         id: widget.student.id,
         lrn: _lrnController.text.trim(),
-        firstName: _firstNameController.text.trim(),
+        firstName: _firstNameController.text.trim().toUpperCase(),
         middleName: _middleNameController.text.trim().isEmpty
             ? null
-            : _middleNameController.text.trim(),
-        lastName: _lastNameController.text.trim(),
+            : _middleNameController.text.trim().toUpperCase(),
+        lastName: _lastNameController.text.trim().toUpperCase(),
         extension: _extController.text.trim().isEmpty
             ? null
-            : _extController.text.trim(),
+            : _extController.text.trim().toUpperCase(),
         sex: _selectedSex,
         birthDate: _selectedDob,
         status: _selectedStatus,
@@ -764,52 +762,6 @@ class _EditStudentModalState extends ConsumerState<EditStudentModal> {
     );
   }
 
-  Future<void> _handleScanEnrollmentFromSF() async {
-    setState(() => _isOcrScanning = true);
-    try {
-      final records = await ref
-          .read(studentMutationProvider.notifier)
-          .scanEnrollmentFromSF(widget.student.id);
-
-      if (!mounted) return;
-
-      if (records.isEmpty) {
-        showErrorDialog(
-          context,
-          'OCR Scan Failed',
-          'No Grade 7-12 enrollment records were detected from the '
-          'SF9/SF10 documents.',
-        );
-        return;
-      }
-
-      final accepted = await OcrEnrollmentValidationModal.show(
-        context,
-        studentId: widget.student.id,
-        records: records,
-      );
-
-      if (!mounted) return;
-
-      ref.invalidate(studentDetailProvider(widget.student.id));
-      ref.invalidate(studentPageProvider);
-
-      if (accepted > 0) {
-        await showSuccessDialog(
-          context,
-          message: '$accepted enrollment record(s) added.',
-        );
-      }
-    } catch (e) {
-      if (!mounted) return;
-      final raw = e.toString();
-      final msg = raw.startsWith('Exception: ') ? raw.substring(11) : raw;
-      showErrorDialog(context, 'OCR Scan Failed', msg);
-    } finally {
-      if (mounted) setState(() => _isOcrScanning = false);
-    }
-  }
-
   Widget _buildEnrollmentsTab() {
     final detailAsync = ref.watch(studentDetailProvider(widget.student.id));
     final isDark = Theme.of(context).brightness == Brightness.dark;
@@ -817,7 +769,12 @@ class _EditStudentModalState extends ConsumerState<EditStudentModal> {
     return detailAsync.when(
       skipLoadingOnReload: true,
       loading: () => const Center(child: CircularProgressIndicator()),
-      error: (e, _) => Center(child: Text('Error loading enrollments: $e')),
+      error: (e, _) => Center(
+        child: AppErrorState.fromError(
+          error: e,
+          onRetry: () => ref.invalidate(studentDetailProvider(widget.student.id)),
+        ),
+      ),
       data: (detailStudent) {
         final enrollments = detailStudent.enrollments ?? [];
         _loadedEnrollments = enrollments;
@@ -834,31 +791,6 @@ class _EditStudentModalState extends ConsumerState<EditStudentModal> {
         final isMobile = MediaQuery.of(context).size.width < 600;
 
         Widget buildHeaderButtons({required bool expanded}) {
-          final ocrButton = OutlinedButton.icon(
-            onPressed: _isOcrScanning ? null : _handleScanEnrollmentFromSF,
-            icon: _isOcrScanning
-                ? const AppButtonLoader(
-                    color: AppColors.primaryGreen,
-                    size: 16,
-                    strokeWidth: 2,
-                  )
-                : const Icon(Icons.document_scanner, size: 18),
-            label: Text(
-              isMobile
-                  ? (_isOcrScanning ? 'Scanning...' : 'OCR Scan')
-                  : (_isOcrScanning
-                      ? 'Scanning...'
-                      : 'OCR Scan (SF9/SF10)'),
-              overflow: TextOverflow.ellipsis,
-            ),
-            style: OutlinedButton.styleFrom(
-              padding: EdgeInsets.symmetric(
-                horizontal: isMobile ? 8 : 14,
-                vertical: 10,
-              ),
-            ),
-          );
-
           if (_isTeacher) {
             return const SizedBox.shrink();
           }
@@ -927,8 +859,6 @@ class _EditStudentModalState extends ConsumerState<EditStudentModal> {
           if (expanded) {
             return Row(
               children: [
-                Expanded(child: ocrButton),
-                const SizedBox(width: 8),
                 Expanded(child: bulkEnrollButton),
                 const SizedBox(width: 8),
                 Expanded(child: addButton),
@@ -937,8 +867,6 @@ class _EditStudentModalState extends ConsumerState<EditStudentModal> {
           } else {
             return Row(
               children: [
-                ocrButton,
-                const SizedBox(width: 8),
                 bulkEnrollButton,
                 const SizedBox(width: 8),
                 addButton,
@@ -1036,25 +964,7 @@ class _EditStudentModalState extends ConsumerState<EditStudentModal> {
                 ),
               ),
               const SizedBox(height: 14),
-              if (_isOcrScanning)
-                const Expanded(
-                  child: Center(
-                    child: SingleChildScrollView(
-                      child: OcrScanningAnimation(
-                        compact: true,
-                        title: 'Scanning SF9 / SF10 Documents',
-                        subtitle: 'Extracting Grade 7-12 enrollment history from student records',
-                        customSteps: [
-                          'Locating uploaded SF9 & SF10 documents...',
-                          'Running optical character recognition...',
-                          'Detecting school years & grade levels (7-12)...',
-                          'Matching sections, tracks & strands...',
-                        ],
-                      ),
-                    ),
-                  ),
-                )
-              else if (sorted.isEmpty)
+              if (sorted.isEmpty)
                 Container(
                   padding: const EdgeInsets.all(32),
                   alignment: Alignment.center,

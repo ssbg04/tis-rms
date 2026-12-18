@@ -24,7 +24,6 @@ class AppleScrollBehavior extends MaterialScrollBehavior {
   ScrollPhysics getScrollPhysics(BuildContext context) {
     return const BouncingScrollPhysics(
       decelerationRate: ScrollDecelerationRate.normal,
-      parent: AlwaysScrollableScrollPhysics(),
     );
   }
 

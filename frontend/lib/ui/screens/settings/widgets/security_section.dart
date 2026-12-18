@@ -8,6 +8,7 @@ import '../../../../core/utils/ip_location_helper.dart';
 import '../../../../domain/entities/user_model.dart';
 import '../../../providers/auth_provider.dart';
 import '../../../providers/sessions_provider.dart';
+import '../../../shared/widgets/app_error_state.dart';
 import 'change_password_modal.dart';
 import 'two_factor_setup_modal.dart';
 
@@ -499,7 +500,10 @@ class _SecuritySectionState extends ConsumerState<SecuritySection> {
       ),
       error: (e, st) => Padding(
         padding: const EdgeInsets.symmetric(vertical: 8.0),
-        child: Text('Error loading sessions: $e', style: const TextStyle(color: AppColors.error)),
+        child: AppErrorState.fromError(
+          error: e,
+          onRetry: () => ref.invalidate(sessionsProvider),
+        ),
       ),
     );
   }

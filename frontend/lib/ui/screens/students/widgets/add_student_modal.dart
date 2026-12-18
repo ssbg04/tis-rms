@@ -11,21 +11,20 @@ import 'package:desktop_drop/desktop_drop.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_sizes.dart';
 import '../../../../domain/entities/setup_models.dart';
-import '../../../../domain/entities/ocr_result_model.dart';
 import '../../../../domain/entities/document_requirement_model.dart';
-import '../../../../domain/repositories/student_repository.dart';
 import '../../../providers/setup_provider.dart';
 import '../../../providers/ocr_provider.dart';
 import '../../../providers/student_provider.dart';
 import '../../../providers/document_provider.dart';
 import '../../documents/widgets/document_preview_modal.dart';
-import 'ocr_enrollment_validation_modal.dart';
 import 'student_form_helpers.dart';
 import 'bulk_ocr_import_dialog.dart';
 import '../../../shared/widgets/app_button_loader.dart';
 import '../../../shared/widgets/ocr_scanning_animation.dart';
 import '../../../shared/widgets/adaptive_side_sheet.dart';
 import '../../../shared/inputs/app_text_field.dart';
+
+part 'add_student_form_widgets.dart';
 
 class AddStudentModal extends ConsumerStatefulWidget {
   final bool isDialog;
@@ -74,12 +73,11 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
   int? _selectedSectionId;
   String? _trackStrand;
 
-  /// Enrollments accepted from the OCR review dialog; auto-fill the
-  /// enrollment step and are created with the student on save.
-  final List<OcrEnrollmentPrefill> _ocrSavedEnrollments = [];
-
   File? _ocrScannedFile;
   String? _ocrScannedDocType;
+  String? _ocrDetectedLevel; // 'JHS' or 'SHS'
+  int? _selectedOcrRequirementId;
+  bool _ocrRequirementUserOverridden = false;
   bool _saveOcrDocumentToRecords = true;
   bool _showOcrPreview = true;
   double? _lastRequestedSheetWidth;
@@ -171,8 +169,7 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
         _lastNameController.text.isNotEmpty ||
         _extController.text.isNotEmpty ||
         _selectedDob != null ||
-        _ocrScannedFile != null ||
-        _ocrSavedEnrollments.isNotEmpty;
+        _ocrScannedFile != null;
   }
 
   void _confirmClose() {
@@ -208,23 +205,7 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
 
   String? _detectDocType(String fileName) {
     final lower = fileName.toLowerCase();
-    if (lower.contains('sf9') ||
-        lower.contains('sf-9') ||
-        lower.contains('sf 9') ||
-        lower.contains('report card') ||
-        lower.contains('reportcard') ||
-        lower.contains('student report card') ||
-        lower.contains('form 138') ||
-        lower.contains('form-138') ||
-        lower.contains('form138') ||
-        lower.contains('school form 9') ||
-        lower.contains('school-form-9') ||
-        lower.contains('sf1 for jhs') ||
-        lower.contains('sf1') ||
-        lower.contains('sf-1') ||
-        lower.contains('sf 1')) {
-      return 'SF9';
-    }
+    // Check SF10 BEFORE SF9 so "sf10" / "form 137" never false-matches SF9/SF1
     if (lower.contains('sf10') ||
         lower.contains('sf-10') ||
         lower.contains('sf 10') ||
@@ -241,6 +222,144 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
         lower.contains('form 10') ||
         lower.contains('form-10')) {
       return 'SF10';
+    }
+    if (lower.contains('sf9') ||
+        lower.contains('sf-9') ||
+        lower.contains('sf 9') ||
+        lower.contains('report card') ||
+        lower.contains('reportcard') ||
+        lower.contains('student report card') ||
+        lower.contains('form 138') ||
+        lower.contains('form-138') ||
+        lower.contains('form138') ||
+        lower.contains('school form 9') ||
+        lower.contains('school-form-9') ||
+        lower.contains('form 9') ||
+        lower.contains('form-9')) {
+      return 'SF9';
+    }
+    return null;
+  }
+
+  /// Detects whether a scanned document belongs to `'JHS'` or `'SHS'` from
+  /// its filename, OCR-extracted grade level, or SHS track/strand.
+  String? _detectSchoolLevel({
+    String? fileName,
+    String? ocrGradeLevel,
+    String? ocrTrackStrand,
+  }) {
+    final lower = (fileName ?? '').toLowerCase();
+    if (lower.contains('sshs') ||
+        lower.contains('shs') ||
+        lower.contains('senior high') ||
+        lower.contains('senior-high') ||
+        lower.contains('senior_high') ||
+        RegExp(r'\b(grade|gr\.?|g)[\s_-]*(11|12)\b').hasMatch(lower)) {
+      return 'SHS';
+    }
+    if (lower.contains('jhs') ||
+        lower.contains('junior high') ||
+        lower.contains('junior-high') ||
+        lower.contains('junior_high') ||
+        RegExp(r'\b(grade|gr\.?|g)[\s_-]*(7|8|9|10)\b').hasMatch(lower)) {
+      return 'JHS';
+    }
+    final gradeNum = int.tryParse(
+      (ocrGradeLevel ?? '').replaceAll(RegExp(r'\D'), ''),
+    );
+    if (gradeNum != null) {
+      if (gradeNum >= 11 && gradeNum <= 12) return 'SHS';
+      if (gradeNum >= 7 && gradeNum <= 10) return 'JHS';
+    }
+    if ((ocrTrackStrand ?? '').trim().isNotEmpty) {
+      return 'SHS';
+    }
+    return null;
+  }
+
+  /// Auto-matches a database [DocumentRequirementModel] for the scanned OCR
+  /// document type (`SF10`, `SF9`, etc.) and student level (`JHS` / `SHS`).
+  DocumentRequirementModel? _autoMatchOcrRequirement(
+    List<DocumentRequirementModel> reqs, {
+    String? docType,
+    int? gradeLevel,
+    String? detectedLevel,
+  }) {
+    final enabled = reqs.where((r) => r.isEnabled).toList();
+    if (enabled.isEmpty) return null;
+
+    final dType = (docType ?? '').trim().toLowerCase();
+    // Prefer the level detected directly from the scanned document (e.g. SSHS/SHS/JHS)
+    // over the Enrollment step's default gradeLevel (which initializes to Grade 7).
+    final targetLevel = (detectedLevel != null && detectedLevel.isNotEmpty)
+        ? detectedLevel.toUpperCase()
+        : (gradeLevel != null ? (gradeLevel >= 11 ? 'SHS' : 'JHS') : null);
+
+    bool matchesType(DocumentRequirementModel r) {
+      if (dType.isEmpty) return false;
+      final rName = r.name.toLowerCase();
+      if (dType == 'sf10') {
+        return rName.contains('sf10') ||
+            rName.contains('sf-10') ||
+            rName.contains('sf 10') ||
+            rName.contains('137') ||
+            rName.contains('permanent record') ||
+            rName.contains('school form 10') ||
+            rName.contains('form 10');
+      }
+      if (dType == 'sf9') {
+        return rName.contains('sf9') ||
+            rName.contains('sf-9') ||
+            rName.contains('sf 9') ||
+            rName.contains('138') ||
+            rName.contains('report card') ||
+            rName.contains('school form 9') ||
+            rName.contains('form 9');
+      }
+      return rName.contains(dType);
+    }
+
+    bool isExplicitLevelMatch(DocumentRequirementModel r) {
+      if (targetLevel == null) return false;
+      final otherLevel = targetLevel == 'SHS' ? 'JHS' : 'SHS';
+      final nameUp = r.name.toUpperCase();
+      final catUp = r.category.toUpperCase();
+      final levelsUp = r.schoolLevels.toUpperCase();
+      final nameHasTarget = nameUp.contains(targetLevel) ||
+          (targetLevel == 'SHS' && nameUp.contains('SENIOR HIGH')) ||
+          (targetLevel == 'JHS' && nameUp.contains('JUNIOR HIGH'));
+      final nameHasOther = nameUp.contains(otherLevel) ||
+          (otherLevel == 'SHS' && nameUp.contains('SENIOR HIGH')) ||
+          (otherLevel == 'JHS' && nameUp.contains('JUNIOR HIGH'));
+      if (nameHasTarget && !nameHasOther) return true;
+      if (catUp == targetLevel && !nameHasOther) return true;
+      if (levelsUp == targetLevel && !nameHasOther) return true;
+      return false;
+    }
+
+    bool supportsLevel(DocumentRequirementModel r) {
+      if (targetLevel == null) return true;
+      final otherLevel = targetLevel == 'SHS' ? 'JHS' : 'SHS';
+      final nameUp = r.name.toUpperCase();
+      final catUp = r.category.toUpperCase();
+      final levelsUp = r.schoolLevels.toUpperCase();
+      if (nameUp.contains(otherLevel) && !nameUp.contains(targetLevel)) {
+        return false;
+      }
+      return catUp == targetLevel || levelsUp.contains(targetLevel);
+    }
+
+    // 1. Prefer exact type + explicit JHS/SHS requirement (e.g. "SF10 (SHS)")
+    for (final r in enabled) {
+      if (matchesType(r) && isExplicitLevelMatch(r)) return r;
+    }
+    // 2. Next prefer exact type + requirement supporting that level (e.g. JHS,SHS)
+    for (final r in enabled) {
+      if (matchesType(r) && supportsLevel(r)) return r;
+    }
+    // 3. Fallback to any enabled requirement matching the doc type
+    for (final r in enabled) {
+      if (matchesType(r)) return r;
     }
     return null;
   }
@@ -375,6 +494,16 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
 
     if (docType == null || !mounted) return;
     _ocrScannedDocType = docType;
+    _ocrDetectedLevel = _detectSchoolLevel(fileName: fileName);
+    _ocrRequirementUserOverridden = false;
+    final loadedReqs =
+        ref.read(documentRequirementsProvider).asData?.value ?? [];
+    _selectedOcrRequirementId = _autoMatchOcrRequirement(
+      loadedReqs,
+      docType: docType,
+      gradeLevel: _selectedGradeLevel,
+      detectedLevel: _ocrDetectedLevel,
+    )?.id;
     _saveOcrDocumentToRecords = true;
     setState(() {
       _isLoading = true;
@@ -388,25 +517,38 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
       setState(() {
         if (ocrResult.lrn.isNotEmpty) _lrnController.text = ocrResult.lrn;
         if (ocrResult.firstName.isNotEmpty) {
-          _firstNameController.text = ocrResult.firstName;
+          _firstNameController.text = ocrResult.firstName.trim().toUpperCase();
         }
         if (ocrResult.lastName.isNotEmpty) {
-          _lastNameController.text = ocrResult.lastName;
+          _lastNameController.text = ocrResult.lastName.trim().toUpperCase();
         }
-        _middleNameController.text = ocrResult.middleName;
-        _extController.text = ocrResult.extension;
+        _middleNameController.text = ocrResult.middleName.trim().toUpperCase();
+        _extController.text = ocrResult.extension.trim().toUpperCase();
         if (ocrResult.sex == 'Male' || ocrResult.sex == 'Female') {
           _selectedSex = ocrResult.sex;
         }
         if (ocrResult.dob != null && ocrResult.dob!.isNotEmpty) {
           _selectedDob = _parseFlexibleDob(ocrResult.dob);
         }
+        _ocrDetectedLevel = _detectSchoolLevel(
+          fileName: fileName,
+          ocrGradeLevel: ocrResult.gradeLevel,
+          ocrTrackStrand: ocrResult.trackStrand,
+        );
+        if (!_ocrRequirementUserOverridden) {
+          final currentReqs =
+              ref.read(documentRequirementsProvider).asData?.value ?? [];
+          _selectedOcrRequirementId = _autoMatchOcrRequirement(
+            currentReqs,
+            docType: _ocrScannedDocType,
+            gradeLevel: _selectedGradeLevel,
+            detectedLevel: _ocrDetectedLevel,
+          )?.id;
+        }
         _ocrScannedFile = file;
         _showOcrPreview = true;
         _currentStep = 1;
       });
-
-      await _offerOcrEnrollment(ocrResult, docType);
     } catch (e) {
       if (!mounted) return;
       final raw = e.toString();
@@ -417,45 +559,6 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
         setState(() => _isLoading = false);
       }
     }
-  }
-
-  /// For SF9/SF10 scans with a Grade 7-12 level, let the user review and
-  /// edit the detected enrollment(s) (academic year, grade level, section).
-  /// Accepted enrollments are appended to [_ocrSavedEnrollments] and the
-  /// enrollment step auto-fills with the last accepted one.
-  Future<void> _offerOcrEnrollment(
-    OcrResultModel ocrResult,
-    String docType,
-  ) async {
-    if (docType != 'SF9' && docType != 'SF10') return;
-    final gradeNum = int.tryParse(ocrResult.gradeLevel.replaceAll(RegExp(r'\D'), ''));
-    if (gradeNum == null || gradeNum < 7 || gradeNum > 12) return;
-    if (!mounted) return;
-
-    final accepted = await OcrEnrollmentValidationModal.showForAddStudent(
-      context,
-      records: [
-        OcrEnrollmentRecord(
-          gradeLevel: gradeNum.toString(),
-          section: ocrResult.section,
-          schoolYear: ocrResult.schoolYear,
-        ),
-      ],
-    );
-    if (!mounted || accepted.isEmpty) return;
-
-    setState(() {
-      _ocrSavedEnrollments.clear();
-      _ocrSavedEnrollments.addAll(accepted);
-      final last = accepted.last;
-      _selectedAcademicYearId = last.academicYearId;
-      _selectedGradeLevel = last.gradeLevel;
-      _selectedSectionId = last.sectionId;
-      _trackStrand = ocrResult.trackStrand.trim().isEmpty
-          ? null
-          : ocrResult.trackStrand.trim();
-      _trackStrandController.text = _trackStrand ?? '';
-    });
   }
 
   String? _validateLRN(String? value) {
@@ -496,14 +599,14 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
       final notifier = ref.read(studentMutationProvider.notifier);
       final studentId = await notifier.createStudent(
         lrn: _lrnController.text.trim(),
-        firstName: _firstNameController.text.trim(),
+        firstName: _firstNameController.text.trim().toUpperCase(),
         middleName: _middleNameController.text.trim().isEmpty
             ? null
-            : _middleNameController.text.trim(),
-        lastName: _lastNameController.text.trim(),
+            : _middleNameController.text.trim().toUpperCase(),
+        lastName: _lastNameController.text.trim().toUpperCase(),
         extension: _extController.text.trim().isEmpty
             ? null
-            : _extController.text.trim(),
+            : _extController.text.trim().toUpperCase(),
         sex: _selectedSex,
         birthDate: _selectedDob,
         academicYearId: _selectedAcademicYearId!,
@@ -517,33 +620,25 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
       if (_saveOcrDocumentToRecords && _ocrScannedFile != null && mounted) {
         try {
           final docRepo = ref.read(documentRepositoryProvider);
-          final docType = _ocrScannedDocType ?? 'SF9';
+          final reqs = ref.read(documentRequirementsProvider).asData?.value ?? [];
+          DocumentRequirementModel? selectedReq;
+          if (_selectedOcrRequirementId != null) {
+            selectedReq = reqs
+                .cast<DocumentRequirementModel?>()
+                .firstWhere(
+                  (r) => r?.id == _selectedOcrRequirementId,
+                  orElse: () => null,
+                );
+          }
+          selectedReq ??= _autoMatchOcrRequirement(
+            reqs,
+            docType: _ocrScannedDocType,
+            gradeLevel: _selectedGradeLevel,
+            detectedLevel: _ocrDetectedLevel,
+          );
 
-          int? reqId;
-          try {
-            final reqs = ref.read(documentRequirementsProvider).asData?.value ?? [];
-            final match = reqs.cast<DocumentRequirementModel?>().firstWhere(
-              (r) {
-                if (r == null) return false;
-                final rName = r.name.toLowerCase();
-                final dType = docType.toLowerCase();
-                if (dType == 'sf9') {
-                  return rName.contains('sf9') ||
-                      rName.contains('sf-9') ||
-                      rName.contains('138') ||
-                      rName.contains('report card');
-                } else if (dType == 'sf10') {
-                  return rName.contains('sf10') ||
-                      rName.contains('sf-10') ||
-                      rName.contains('137') ||
-                      rName.contains('permanent record');
-                }
-                return rName.contains(dType);
-              },
-              orElse: () => null,
-            );
-            reqId = match?.id;
-          } catch (_) {}
+          final docType = selectedReq?.name ?? _ocrScannedDocType ?? 'SF10';
+          final reqId = selectedReq?.id;
 
           await docRepo.uploadDocumentFile(
             studentId: studentId,
@@ -587,7 +682,7 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
             child: OcrScanningAnimation(
               title: 'Scanning Student Document',
               subtitle:
-                  'Automatically extracting student profile and enrollment records',
+                  'Automatically extracting student profile information',
               fileName: _ocrScannedFile != null ? _scannedFileName : null,
             ),
           )
@@ -822,8 +917,10 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
                           _errorMessage = null;
                           _ocrScannedFile = null;
                           _ocrScannedDocType = null;
+                          _ocrDetectedLevel = null;
+                          _selectedOcrRequirementId = null;
+                          _ocrRequirementUserOverridden = false;
                           _saveOcrDocumentToRecords = true;
-                          _ocrSavedEnrollments.clear();
                           _lrnController.clear();
                           _firstNameController.clear();
                           _middleNameController.clear();
@@ -1296,76 +1393,6 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (_ocrSavedEnrollments.isNotEmpty) ...[
-            Container(
-              padding: const EdgeInsets.all(AppSizes.p12),
-              decoration: BoxDecoration(
-                color: AppColors.primaryGreen.withValues(alpha: 0.07),
-                borderRadius: BorderRadius.circular(AppSizes.radiusMedium),
-                border: Border.all(
-                  color: AppColors.primaryGreen.withValues(alpha: 0.25),
-                ),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Icon(
-                    Icons.check_circle_outline,
-                    size: 18,
-                    color: AppColors.primaryGreen,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _ocrSavedEnrollments.length == 1
-                          ? 'Enrollment saved from OCR scan: Grade '
-                              '${_ocrSavedEnrollments.first.gradeLevel} · '
-                              '${_ocrSavedEnrollments.first.sectionName} · '
-                              'SY ${_ocrSavedEnrollments.first.schoolYear} — '
-                              'verify before saving the student.'
-                          : '${_ocrSavedEnrollments.length} enrollments saved '
-                              'from OCR scans — verify before saving the '
-                              'student.',
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (_ocrSavedEnrollments.length > 1) ...[
-              const SizedBox(height: AppSizes.p8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final e in _ocrSavedEnrollments)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.primaryGreen.withValues(alpha: 0.07),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: AppColors.primaryGreen.withValues(alpha: 0.25),
-                        ),
-                      ),
-                      child: Text(
-                        'Grade ${e.gradeLevel} · ${e.sectionName} · '
-                        'SY ${e.schoolYear}',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.primaryGreen,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ],
-            const SizedBox(height: AppSizes.p16),
-          ],
           const SectionLabel(label: 'ENROLLMENT DETAILS'),
           const SizedBox(height: AppSizes.p12),
 
@@ -1550,56 +1577,156 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
           ],
           if (_ocrScannedFile != null) ...[
             const SizedBox(height: AppSizes.p20),
-            Container(
-              decoration: BoxDecoration(
-                color: _saveOcrDocumentToRecords
-                    ? AppColors.primaryGreen.withValues(alpha: isDark ? 0.12 : 0.06)
-                    : (isDark ? AppColors.darkSurfaceCard : Colors.grey.shade50),
-                borderRadius: BorderRadius.circular(AppSizes.radiusMedium),
-                border: Border.all(
-                  color: _saveOcrDocumentToRecords
-                      ? AppColors.primaryGreen.withValues(alpha: 0.35)
-                      : (isDark ? AppColors.darkBorder : Colors.grey.shade300),
-                ),
-              ),
-              child: SwitchListTile(
-                value: _saveOcrDocumentToRecords,
-                activeThumbColor: AppColors.primaryGreen,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                title: Row(
-                  children: [
-                    Icon(
-                      Icons.cloud_upload_outlined,
-                      size: 20,
+            Builder(
+              builder: (ctx) {
+                final reqsAsync = ref.watch(documentRequirementsProvider);
+                final allReqs = (reqsAsync.asData?.value ?? [])
+                    .where((r) => r.isEnabled)
+                    .toList();
+
+                // Auto-pick matching database requirement if not manually overridden
+                final autoMatch = _autoMatchOcrRequirement(
+                  allReqs,
+                  docType: _ocrScannedDocType,
+                  gradeLevel: _selectedGradeLevel,
+                  detectedLevel: _ocrDetectedLevel,
+                );
+                int? effectiveReqId = _ocrRequirementUserOverridden
+                    ? _selectedOcrRequirementId
+                    : (autoMatch?.id ?? _selectedOcrRequirementId);
+                if (effectiveReqId != null &&
+                    !allReqs.any((r) => r.id == effectiveReqId)) {
+                  effectiveReqId = autoMatch?.id;
+                }
+                if (!_ocrRequirementUserOverridden &&
+                    effectiveReqId != _selectedOcrRequirementId) {
+                  _selectedOcrRequirementId = effectiveReqId;
+                }
+
+                final selectedReq = effectiveReqId == null
+                    ? null
+                    : allReqs
+                        .cast<DocumentRequirementModel?>()
+                        .firstWhere(
+                          (r) => r?.id == effectiveReqId,
+                          orElse: () => null,
+                        );
+                final displayType =
+                    selectedReq?.name ?? _ocrScannedDocType ?? 'Document';
+
+                return Container(
+                  decoration: BoxDecoration(
+                    color: _saveOcrDocumentToRecords
+                        ? AppColors.primaryGreen
+                            .withValues(alpha: isDark ? 0.12 : 0.06)
+                        : (isDark
+                            ? AppColors.darkSurfaceCard
+                            : Colors.grey.shade50),
+                    borderRadius: BorderRadius.circular(AppSizes.radiusMedium),
+                    border: Border.all(
                       color: _saveOcrDocumentToRecords
-                          ? AppColors.primaryGreen
-                          : (isDark ? AppColors.darkTextSecondary : AppColors.textSecondary),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Save scanned file as student document',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: isDark ? AppColors.darkTextPrimary : AppColors.textPrimary,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                subtitle: Padding(
-                  padding: const EdgeInsets.only(top: 4, left: 28),
-                  child: Text(
-                    'Automatically archives "${_ocrScannedFile!.path.split(RegExp(r'[/\\]')).last}" as ${_ocrScannedDocType ?? "SF9/SF10"} in the student\'s folder.',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: isDark ? AppColors.darkTextSecondary : AppColors.textSecondary,
+                          ? AppColors.primaryGreen.withValues(alpha: 0.35)
+                          : (isDark
+                              ? AppColors.darkBorder
+                              : Colors.grey.shade300),
                     ),
                   ),
-                ),
-                onChanged: (val) => setState(() => _saveOcrDocumentToRecords = val),
-              ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SwitchListTile(
+                        value: _saveOcrDocumentToRecords,
+                        activeThumbColor: AppColors.primaryGreen,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 4,
+                        ),
+                        title: Row(
+                          children: [
+                            Icon(
+                              Icons.cloud_upload_outlined,
+                              size: 20,
+                              color: _saveOcrDocumentToRecords
+                                  ? AppColors.primaryGreen
+                                  : (isDark
+                                      ? AppColors.darkTextSecondary
+                                      : AppColors.textSecondary),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Save scanned file as student document',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: isDark
+                                      ? AppColors.darkTextPrimary
+                                      : AppColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        subtitle: Padding(
+                          padding: const EdgeInsets.only(top: 4, left: 28),
+                          child: Text(
+                            'Archives "${_ocrScannedFile!.path.split(RegExp(r'[/\\]')).last}" as $displayType in the student\'s folder.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: isDark
+                                  ? AppColors.darkTextSecondary
+                                  : AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                        onChanged: (val) =>
+                            setState(() => _saveOcrDocumentToRecords = val),
+                      ),
+                      if (_saveOcrDocumentToRecords && allReqs.isNotEmpty) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                          child: _buildLabeledField(
+                            context,
+                            label: 'Document Requirement Type',
+                            child: DropdownButtonFormField<int>(
+                              key: ValueKey('ocr_req_dropdown_$effectiveReqId'),
+                              initialValue: effectiveReqId,
+                              isExpanded: true,
+                              decoration: buildAppInputDecoration(
+                                context,
+                                hintText: 'Select document requirement',
+                                prefixIcon: const Icon(
+                                  Icons.description_outlined,
+                                  size: 18,
+                                ),
+                              ),
+                              items: allReqs.map((r) {
+                                final label = r.category.isNotEmpty
+                                    ? '${r.name} (${r.category})'
+                                    : r.name;
+                                return DropdownMenuItem<int>(
+                                  value: r.id,
+                                  child: Text(
+                                    label,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 13),
+                                  ),
+                                );
+                              }).toList(),
+                              onChanged: (val) {
+                                setState(() {
+                                  _selectedOcrRequirementId = val;
+                                  _ocrRequirementUserOverridden = true;
+                                });
+                              },
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              },
             ),
           ],
           if (_errorMessage != null) ...[
@@ -1637,7 +1764,7 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
       _syncSideSheetWidth(targetSheetWidth);
     }
 
-    final isWindows = !kIsWeb && Platform.isWindows;
+    final isWindows = Platform.isWindows;
     final double horizontalPadding = (!widget.isDialog && isWindows && screenWidth > 600)
         ? (screenWidth > 1500
             ? 320.0
@@ -2146,807 +2273,3 @@ Widget _buildLabeledField(
   );
 }
 
-// ================================================================
-// EXTENSION / SUFFIX FIELD (AppTextField-styled Autocomplete)
-// ================================================================
-class _AppExtensionNameField extends StatefulWidget {
-  final TextEditingController controller;
-  final List<String> suggestions;
-
-  const _AppExtensionNameField({
-    required this.controller,
-    required this.suggestions,
-  });
-
-  @override
-  State<_AppExtensionNameField> createState() => _AppExtensionNameFieldState();
-}
-
-class _AppExtensionNameFieldState extends State<_AppExtensionNameField> {
-  TextEditingController? _fieldController;
-
-  void _onFieldControllerChanged() {
-    if (_fieldController == null) return;
-    final upper = _fieldController!.text.toUpperCase();
-    if (widget.controller.text != upper) {
-      widget.controller.text = upper;
-      widget.controller.selection = TextSelection.fromPosition(
-        TextPosition(offset: upper.length),
-      );
-    }
-  }
-
-  @override
-  void dispose() {
-    _fieldController?.removeListener(_onFieldControllerChanged);
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final textPrimary = isDark
-        ? AppColors.darkTextPrimary
-        : AppColors.textPrimary;
-
-    return _buildLabeledField(
-      context,
-      label: 'Suffix (Optional)',
-      child: Autocomplete<String>(
-        initialValue: TextEditingValue(text: widget.controller.text),
-        optionsBuilder: (textEditingValue) {
-          final query = textEditingValue.text.trim().toUpperCase();
-          if (query.isEmpty) return widget.suggestions;
-          return widget.suggestions
-              .where((s) => s.toUpperCase().startsWith(query));
-        },
-        fieldViewBuilder: (ctx, fieldController, focusNode, onSubmit) {
-          if (_fieldController != fieldController) {
-            _fieldController?.removeListener(_onFieldControllerChanged);
-            _fieldController = fieldController;
-            _fieldController?.addListener(_onFieldControllerChanged);
-          }
-          return AppTextField(
-            controller: fieldController,
-            focusNode: focusNode,
-            hintText: 'Jr. / III',
-            textCapitalization: TextCapitalization.characters,
-            inputFormatters: [
-              UpperCaseWordsFormatter(),
-              FilteringTextInputFormatter.deny(RegExp(r'[0-9]')),
-            ],
-            onFieldSubmitted: (_) => onSubmit(),
-          );
-        },
-        onSelected: (selection) {
-          if (selection == 'N/A') {
-            widget.controller.clear();
-            _fieldController?.clear();
-          } else {
-            final upper = selection.toUpperCase();
-            widget.controller.text = upper;
-            _fieldController?.text = upper;
-          }
-        },
-        optionsViewBuilder: (ctx, onSelected, options) {
-          return Align(
-            alignment: Alignment.topLeft,
-            child: Material(
-              elevation: 4,
-              color: isDark ? AppColors.darkSurfaceCard : Colors.white,
-              borderRadius: BorderRadius.circular(AppSizes.radiusMedium),
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 200, maxHeight: 200),
-                child: ListView.separated(
-                  shrinkWrap: true,
-                  padding: EdgeInsets.zero,
-                  itemCount: options.length,
-                  separatorBuilder: (_, _) => const Divider(height: 1),
-                  itemBuilder: (ctx, index) {
-                    final opt = options.elementAt(index);
-                    final isNa = opt == 'N/A';
-                    return InkWell(
-                      onTap: () => onSelected(opt),
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 16,
-                          vertical: 10,
-                        ),
-                        child: Text(
-                          opt,
-                          style: TextStyle(
-                            fontWeight: FontWeight.w600,
-                            fontSize: 13.5,
-                            color: isNa
-                                ? AppColors.textSecondary
-                                : textPrimary,
-                            fontStyle:
-                                isNa ? FontStyle.italic : FontStyle.normal,
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ),
-          );
-        },
-      ),
-    );
-  }
-}
-
-// ================================================================
-// DOB PICKER (AppTextField-styled)
-// ================================================================
-class _AppDobPicker extends StatefulWidget {
-  final DateTime? initialDate;
-  final ValueChanged<DateTime?> onChanged;
-
-  const _AppDobPicker({this.initialDate, required this.onChanged});
-
-  @override
-  State<_AppDobPicker> createState() => _AppDobPickerState();
-}
-
-class _AppDobPickerState extends State<_AppDobPicker> {
-  late final TextEditingController _ctrl;
-  DateTime? _lastParsedDate;
-
-  static String _fmt(DateTime d) =>
-      '${d.month.toString().padLeft(2, '0')}-'
-      '${d.day.toString().padLeft(2, '0')}-'
-      '${d.year}';
-
-  @override
-  void initState() {
-    super.initState();
-    _lastParsedDate = widget.initialDate;
-    _ctrl = TextEditingController(
-      text: widget.initialDate != null ? _fmt(widget.initialDate!) : '',
-    );
-    _ctrl.addListener(_onTextChanged);
-  }
-
-  @override
-  void didUpdateWidget(covariant _AppDobPicker oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (widget.initialDate != _lastParsedDate) {
-      _lastParsedDate = widget.initialDate;
-      final newText = widget.initialDate != null ? _fmt(widget.initialDate!) : '';
-      if (_ctrl.text != newText) {
-        _ctrl.removeListener(_onTextChanged);
-        _ctrl.text = newText;
-        _ctrl.addListener(_onTextChanged);
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _ctrl.removeListener(_onTextChanged);
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  void _onTextChanged() => _parseAndNotify();
-
-  String get _rawDigits => _ctrl.text.replaceAll('-', '');
-
-  int _maxDayForMonth(int month, int? year) {
-    if (month == 2) {
-      if (year != null &&
-          (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0))) {
-        return 29;
-      }
-      return 28;
-    }
-    if ([4, 6, 9, 11].contains(month)) return 30;
-    return 31;
-  }
-
-  void _parseAndNotify() {
-    final raw = _rawDigits;
-    DateTime? parsed;
-    if (raw.length == 8) {
-      final mm = int.tryParse(raw.substring(0, 2));
-      final dd = int.tryParse(raw.substring(2, 4));
-      final yyyy = int.tryParse(raw.substring(4, 8));
-      final now = DateTime.now().year;
-      if (mm != null &&
-          dd != null &&
-          yyyy != null &&
-          mm >= 1 &&
-          mm <= 12 &&
-          dd >= 1 &&
-          dd <= _maxDayForMonth(mm, yyyy) &&
-          yyyy >= 1900 &&
-          yyyy <= now) {
-        parsed = DateTime(yyyy, mm, dd);
-      }
-    }
-    _lastParsedDate = parsed;
-    widget.onChanged(parsed);
-  }
-
-  Future<void> _pickDate() async {
-    final now = DateTime.now();
-    final defaultYear = now.year - 14;
-    final initial = _lastParsedDate ?? DateTime(defaultYear, 1, 1);
-    final picked = await showDatePicker(
-      context: context,
-      initialDate: initial.isAfter(now) ? now : initial,
-      firstDate: DateTime(1900),
-      lastDate: now,
-      helpText: 'SELECT BIRTHDATE',
-    );
-    if (picked != null) {
-      final formatted = _fmt(picked);
-      _ctrl.text = formatted;
-      _lastParsedDate = picked;
-      widget.onChanged(picked);
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AppTextField(
-      controller: _ctrl,
-      label: 'Date of Birth (Optional)',
-      hintText: 'MM-DD-YYYY',
-      keyboardType: TextInputType.number,
-      inputFormatters: [DobInputFormatter()],
-      prefixIcon: Icons.cake_outlined,
-      showClearButton: true,
-      suffixIcon: IconButton(
-        icon: const Icon(
-          Icons.calendar_month_rounded,
-          size: 18,
-          color: AppColors.primaryGreen,
-        ),
-        tooltip: 'Choose date',
-        visualDensity: VisualDensity.compact,
-        padding: EdgeInsets.zero,
-        constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
-        onPressed: _pickDate,
-      ),
-    );
-  }
-}
-
-// ================================================================
-// LABELED 3-STEP STEPPER
-// ================================================================
-class _LabeledStepper extends StatelessWidget {
-  final int currentStep;
-
-  const _LabeledStepper({required this.currentStep});
-
-  static const _labels = [
-    'Scan / Import',
-    'Student Details',
-    'Enrollment',
-  ];
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final mutedBorder = isDark ? AppColors.darkBorder : Colors.grey.shade300;
-    final mutedText = isDark ? AppColors.darkTextMuted : Colors.grey.shade500;
-    final activeText =
-        isDark ? AppColors.darkTextPrimary : AppColors.textPrimary;
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-      decoration: BoxDecoration(
-        color: isDark ? AppColors.darkSurfaceCard : Colors.white,
-        border: Border(
-          bottom: BorderSide(
-            color: isDark ? AppColors.darkBorder : Colors.grey.shade200,
-            width: 1,
-          ),
-        ),
-      ),
-      child: Row(
-        children: List.generate(_labels.length * 2 - 1, (index) {
-          if (index.isOdd) {
-            final lineStepIndex = index ~/ 2;
-            final isDone = currentStep > lineStepIndex;
-            return Expanded(
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 260),
-                curve: Curves.easeInOut,
-                height: 2,
-                margin: const EdgeInsets.symmetric(horizontal: 6),
-                decoration: BoxDecoration(
-                  color: isDone ? AppColors.primaryGreen : mutedBorder,
-                  borderRadius: BorderRadius.circular(1),
-                ),
-              ),
-            );
-          }
-
-          final stepIdx = index ~/ 2;
-          final isCompleted = currentStep > stepIdx;
-          final isActive = currentStep == stepIdx;
-
-          return Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 260),
-                curve: Curves.easeInOut,
-                width: 22,
-                height: 22,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: (isCompleted || isActive)
-                      ? AppColors.primaryGreen
-                      : Colors.transparent,
-                  border: Border.all(
-                    color: (isCompleted || isActive)
-                        ? AppColors.primaryGreen
-                        : mutedBorder,
-                    width: 1.5,
-                  ),
-                ),
-                alignment: Alignment.center,
-                child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 220),
-                  switchInCurve: Curves.easeInOut,
-                  switchOutCurve: Curves.easeInOut,
-                  transitionBuilder: (child, anim) => ScaleTransition(
-                    scale: anim,
-                    child: FadeTransition(opacity: anim, child: child),
-                  ),
-                  child: isCompleted
-                      ? const Icon(
-                          Icons.check_rounded,
-                          key: ValueKey('step-check'),
-                          size: 13,
-                          color: Colors.white,
-                        )
-                      : Text(
-                          '${stepIdx + 1}',
-                          key: ValueKey('step-num-$stepIdx'),
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: isActive ? Colors.white : mutedText,
-                          ),
-                        ),
-                ),
-              ),
-              const SizedBox(width: 6),
-              AnimatedDefaultTextStyle(
-                duration: const Duration(milliseconds: 240),
-                curve: Curves.easeInOut,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  fontWeight: isActive
-                      ? FontWeight.w700
-                      : (isCompleted ? FontWeight.w600 : FontWeight.w500),
-                  color: isActive
-                      ? activeText
-                      : (isCompleted ? AppColors.primaryGreen : mutedText),
-                ),
-                child: Text(_labels[stepIdx]),
-              ),
-            ],
-          );
-        }),
-      ),
-    );
-  }
-}
-
-// ================================================================
-// POLISHED OCR DROPZONE WITH DASHED BORDER & FORMAT CHIPS
-// ================================================================
-class _OcrDropzone extends StatefulWidget {
-  final Function(File file, String fileName, String fileSize) onFileSelected;
-  final Function(String error)? onError;
-  final List<String> allowedExtensions;
-
-  const _OcrDropzone({
-    required this.onFileSelected,
-    this.onError,
-    required this.allowedExtensions,
-  });
-
-  @override
-  State<_OcrDropzone> createState() => _OcrDropzoneState();
-}
-
-class _OcrDropzoneState extends State<_OcrDropzone> {
-  bool _isDragOver = false;
-  bool _isHovered = false;
-  Timer? _dragResetTimer;
-
-  @override
-  void dispose() {
-    _dragResetTimer?.cancel();
-    super.dispose();
-  }
-
-  int _safeFileSize(File file) {
-    try {
-      if (file.existsSync()) return file.lengthSync();
-    } catch (_) {}
-    return 0;
-  }
-
-  Future<void> _pickFile() async {
-    try {
-      final result = await FilePicker.pickFiles(
-        type: FileType.custom,
-        allowedExtensions: widget.allowedExtensions,
-      );
-
-      if (result != null && result.files.single.path != null) {
-        final file = File(result.files.single.path!);
-        final bytes = _safeFileSize(file);
-        final size = (bytes / (1024 * 1024)).toStringAsFixed(2);
-        widget.onFileSelected(file, result.files.single.name, '$size MB');
-      }
-    } catch (e) {
-      widget.onError?.call('Failed to pick file: $e');
-    }
-  }
-
-  Future<void> _takePhoto() async {
-    if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
-    try {
-      final scanner = DocumentScanner(
-        options: DocumentScannerOptions(
-          documentFormats: const {DocumentFormat.jpeg},
-          mode: ScannerMode.full,
-          isGalleryImport: false,
-          pageLimit: 1,
-        ),
-      );
-
-      final result = await scanner.scanDocument();
-      scanner.close();
-
-      final images = result.images;
-      if (images != null && images.isNotEmpty) {
-        final file = File(images.first);
-        final bytes = _safeFileSize(file);
-        final size = (bytes / (1024 * 1024)).toStringAsFixed(2);
-        final name =
-            'Scanned_Doc_${DateTime.now().millisecondsSinceEpoch}.jpg';
-        widget.onFileSelected(file, name, '$size MB');
-      }
-    } catch (e) {
-      if (e is PlatformException) {
-        final msg = e.message?.toLowerCase() ?? '';
-        final code = e.code.toLowerCase();
-        final details = e.details?.toString().toLowerCase() ?? '';
-        if (msg.contains('cancel') ||
-            code.contains('cancel') ||
-            details.contains('cancel') ||
-            msg.contains('operation cancelled')) {
-          return;
-        }
-      }
-      final str = e.toString().toLowerCase();
-      if (str.contains('operation cancelled') ||
-          str.contains('cancelled') ||
-          str.contains('canceled')) {
-        return;
-      }
-      widget.onError?.call('Failed to scan document: $e');
-    }
-  }
-
-  Widget _formatChip(String label, bool isDark, {bool isMuted = false}) {
-    final bg = isMuted
-        ? (isDark
-            ? Colors.white.withValues(alpha: 0.06)
-            : Colors.grey.shade100)
-        : AppColors.primaryGreen.withValues(alpha: isDark ? 0.14 : 0.08);
-    final border = isMuted
-        ? (isDark ? AppColors.darkBorder : Colors.grey.shade300)
-        : AppColors.primaryGreen.withValues(alpha: isDark ? 0.35 : 0.25);
-    final fg = isMuted
-        ? (isDark ? AppColors.darkTextMuted : AppColors.textSecondary)
-        : (isDark ? const Color(0xFF6EE7B7) : AppColors.primaryGreen);
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-      decoration: BoxDecoration(
-        color: bg,
-        borderRadius: BorderRadius.circular(6),
-        border: Border.all(color: border, width: 0.8),
-      ),
-      child: Text(
-        label,
-        style: TextStyle(
-          fontSize: 10.5,
-          fontWeight: FontWeight.w600,
-          letterSpacing: 0.2,
-          color: fg,
-        ),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final isMobile = !kIsWeb && (Platform.isAndroid || Platform.isIOS);
-    final isWindows = defaultTargetPlatform == TargetPlatform.windows;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-
-    final borderColor = _isDragOver
-        ? AppColors.primaryGreen
-        : (_isHovered
-            ? AppColors.primaryGreen.withValues(alpha: 0.75)
-            : AppColors.primaryGreen.withValues(alpha: isDark ? 0.42 : 0.35));
-
-    final bgColor = _isDragOver
-        ? AppColors.primaryGreen.withValues(alpha: isDark ? 0.18 : 0.12)
-        : (_isHovered
-            ? AppColors.primaryGreen.withValues(alpha: isDark ? 0.10 : 0.06)
-            : (isDark
-                ? AppColors.darkSurfaceCard
-                : AppColors.primaryGreen.withValues(alpha: 0.03)));
-
-    Widget dropzoneBody = MouseRegion(
-      onEnter: (_) => setState(() => _isHovered = true),
-      onExit: (_) => setState(() => _isHovered = false),
-      child: CustomPaint(
-        painter: _DashedBorderPainter(
-          color: borderColor,
-          strokeWidth: _isDragOver ? 2.2 : (_isHovered ? 1.8 : 1.5),
-          radius: AppSizes.radiusLarge,
-          dashLength: 6,
-          gapLength: 4,
-        ),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          width: double.infinity,
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(AppSizes.radiusLarge),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: AppColors.primaryGreen.withValues(
-                    alpha: _isDragOver ? 0.2 : 0.11,
-                  ),
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(
-                  _isDragOver
-                      ? Icons.file_download_outlined
-                      : Icons.document_scanner_outlined,
-                  size: 32,
-                  color: AppColors.primaryGreen,
-                ),
-              ),
-              const SizedBox(height: 10),
-              Text(
-                _isDragOver
-                    ? 'Drop File Here'
-                    : (isWindows
-                        ? 'Select Document or Drag & Drop'
-                        : 'Select Document Source'),
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontSize: 15,
-                  fontWeight: FontWeight.w700,
-                  color: isDark
-                      ? AppColors.darkTextPrimary
-                      : AppColors.textPrimary,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Icon(
-                    Icons.auto_awesome,
-                    size: 13,
-                    color: AppColors.primaryGreen,
-                  ),
-                  const SizedBox(width: 5),
-                  Flexible(
-                    child: Text(
-                      'Auto-detects SF9 / SF10 from filename',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: isDark
-                            ? AppColors.darkTextSecondary
-                            : AppColors.textSecondary,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  _formatChip('PDF', isDark),
-                  _formatChip('JPG / PNG', isDark),
-                  _formatChip('XLSX / CSV', isDark),
-                  _formatChip('Max 10MB', isDark, isMuted: true),
-                ],
-              ),
-              const SizedBox(height: 14),
-              Wrap(
-                alignment: WrapAlignment.center,
-                spacing: 10,
-                runSpacing: 8,
-                children: [
-                  if (isMobile)
-                    SizedBox(
-                      width: 144,
-                      height: 38,
-                      child: ElevatedButton.icon(
-                        onPressed: _takePhoto,
-                        icon: const Icon(Icons.camera_alt_outlined, size: 17),
-                        label: const Text(
-                          'Use Camera',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                        style: ElevatedButton.styleFrom(
-                          backgroundColor: AppColors.primaryGreen,
-                          foregroundColor: Colors.white,
-                          padding: EdgeInsets.zero,
-                          shape: RoundedRectangleBorder(
-                            borderRadius:
-                                BorderRadius.circular(AppSizes.radiusMedium),
-                          ),
-                          elevation: 0,
-                        ),
-                      ),
-                    ),
-                  SizedBox(
-                    width: 148,
-                    height: 38,
-                    child: ElevatedButton.icon(
-                      onPressed: _pickFile,
-                      icon: const Icon(Icons.folder_open_rounded, size: 17),
-                      label: const Text(
-                        'Browse Files',
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: isMobile
-                            ? (isDark ? AppColors.darkSurfaceCard : Colors.white)
-                            : AppColors.primaryGreen,
-                        foregroundColor: isMobile
-                            ? AppColors.primaryGreen
-                            : Colors.white,
-                        side: isMobile
-                            ? const BorderSide(color: AppColors.primaryGreen)
-                            : BorderSide.none,
-                        padding: EdgeInsets.zero,
-                        shape: RoundedRectangleBorder(
-                          borderRadius:
-                              BorderRadius.circular(AppSizes.radiusMedium),
-                        ),
-                        elevation: 0,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-
-    if (isWindows) {
-      dropzoneBody = DropTarget(
-        onDragEntered: (details) {
-          _dragResetTimer?.cancel();
-          if (mounted) setState(() => _isDragOver = true);
-          _dragResetTimer = Timer(const Duration(seconds: 3), () {
-            if (mounted && _isDragOver) {
-              setState(() => _isDragOver = false);
-            }
-          });
-        },
-        onDragExited: (details) {
-          _dragResetTimer?.cancel();
-          if (mounted) setState(() => _isDragOver = false);
-        },
-        onDragDone: (details) {
-          _dragResetTimer?.cancel();
-          if (mounted) setState(() => _isDragOver = false);
-          try {
-            if (details.files.isNotEmpty) {
-              final xfile = details.files.first;
-              final ext = xfile.path.split('.').last.toLowerCase();
-              if (widget.allowedExtensions.contains(ext)) {
-                final file = File(xfile.path);
-                final bytes = _safeFileSize(file);
-                final size = (bytes / (1024 * 1024)).toStringAsFixed(2);
-                widget.onFileSelected(file, xfile.name, '$size MB');
-              } else {
-                widget.onError?.call(
-                  'Unsupported file format: .$ext. Allowed: ${widget.allowedExtensions.join(', ')}',
-                );
-              }
-            }
-          } catch (e) {
-            widget.onError?.call('Failed to read dropped file: $e');
-          }
-        },
-        child: dropzoneBody,
-      );
-    }
-
-    return dropzoneBody;
-  }
-}
-
-class _DashedBorderPainter extends CustomPainter {
-  final Color color;
-  final double strokeWidth;
-  final double radius;
-  final double dashLength;
-  final double gapLength;
-
-  const _DashedBorderPainter({
-    required this.color,
-    required this.strokeWidth,
-    required this.radius,
-    required this.dashLength,
-    required this.gapLength,
-  });
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = strokeWidth
-      ..style = PaintingStyle.stroke
-      ..strokeCap = StrokeCap.round;
-
-    final rrect = RRect.fromRectAndRadius(
-      Offset.zero & size,
-      Radius.circular(radius),
-    );
-    final path = Path()..addRRect(rrect);
-
-    for (final PathMetric metric in path.computeMetrics()) {
-      double distance = 0;
-      while (distance < metric.length) {
-        final double next = (distance + dashLength).clamp(0.0, metric.length);
-        canvas.drawPath(metric.extractPath(distance, next), paint);
-        distance += dashLength + gapLength;
-      }
-    }
-  }
-
-  @override
-  bool shouldRepaint(covariant _DashedBorderPainter oldDelegate) {
-    return oldDelegate.color != color ||
-        oldDelegate.strokeWidth != strokeWidth ||
-        oldDelegate.radius != radius ||
-        oldDelegate.dashLength != dashLength ||
-        oldDelegate.gapLength != gapLength;
-  }
-}

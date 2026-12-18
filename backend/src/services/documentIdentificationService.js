@@ -12,12 +12,12 @@ const CONFIDENCE_MEDIUM = 65;
 const CONTENT_PROFILES = [
     {
         key: 'sf9',
-        reqHints: ['sf9', 'sf 9', 'form 138', 'report card', 'school form 9'],
+        reqHints: ['sf9', 'sf-9', 'sf 9', 'form 138', 'report card', 'school form 9'],
         strongPatterns: [
             /school\s*form\s*9\b/i,
-            /\bsf\s*9\b/i,
+            /\bsf[\s-]*9\b/i,
             /learner'?s\s*progress\s*report\s*card/i,
-            /\bform\s*138\b/i,
+            /\bform[\s-]*138\b/i,
         ],
         supportPatterns: [
             /report\s*card/i,
@@ -29,12 +29,12 @@ const CONTENT_PROFILES = [
     },
     {
         key: 'sf10',
-        reqHints: ['sf10', 'sf 10', 'form 137', 'permanent record', 'school form 10'],
+        reqHints: ['sf10', 'sf-10', 'sf 10', 'sshs-sf10', 'sshs-sf-10', 'form 137', 'permanent record', 'school form 10'],
         strongPatterns: [
             /school\s*form\s*10\b/i,
-            /\bsf\s*10\b/i,
+            /\bsf[\s-]*10\b/i,
             /learner'?s?\s*permanent\s*(?:academic\s*)?record/i,
-            /\bform\s*137\b/i,
+            /\bform[\s-]*137\b/i,
         ],
         supportPatterns: [
             /scholastic\s*record/i,
@@ -257,53 +257,13 @@ function matchByFilename(originalFilename, requirements, aliasesByReqId, allowed
     };
 }
 
-async function runGhostscript(gsArgs, timeoutMs = 15000) {
-    const isWindows = process.platform === 'win32';
-    const opts = { timeout: timeoutMs };
-    if (isWindows) {
-        try {
-            return await execFileAsync('gswin64c', gsArgs, opts);
-        } catch (err) {
-            if (err.code === 'ENOENT') {
-                try {
-                    return await execFileAsync('gs', gsArgs, opts);
-                } catch (_) {
-                    return await execFileAsync('gswin32c', gsArgs, opts);
-                }
-            }
-            throw err;
-        }
-    }
-    return await execFileAsync('gs', gsArgs, opts);
-}
-
 async function extractPdfEmbeddedText(filePath) {
-    const tempDir = path.resolve('./uploads/temp_ocr/');
-    if (!fs.existsSync(tempDir)) {
-        fs.mkdirSync(tempDir, { recursive: true });
-    }
-    const tempTxtPath = path.join(tempDir, `pdf_txt_${Date.now()}_${Math.floor(Math.random() * 10000)}.txt`);
-    const gsArgs = [
-        '-q', '-dNODISPLAY', '-dSAFER', '-dBATCH', '-dNOPAUSE', '-dNOPROMPT',
-        '-dFirstPage=1', '-dLastPage=2',
-        '-sDEVICE=txtwrite',
-        `-sOutputFile=${tempTxtPath}`,
-        filePath,
-    ];
     try {
-        await runGhostscript(gsArgs, 15000);
-        if (fs.existsSync(tempTxtPath)) {
-            const raw = fs.readFileSync(tempTxtPath, 'utf8');
-            return raw.replace(/\x00/g, '').trim();
-        }
-        return '';
+        const { extractPdfText } = require('./pdfOcrEngine');
+        return await extractPdfText(filePath, '1-2', 15000);
     } catch (err) {
-        console.warn('[DocumentIdentification] PDF txtwrite failed, will fall back to OCR:', err.message);
+        console.warn('[DocumentIdentification] PDF text extraction failed, will fall back to OCR:', err.message);
         return '';
-    } finally {
-        if (fs.existsSync(tempTxtPath)) {
-            try { fs.unlinkSync(tempTxtPath); } catch (_) {}
-        }
     }
 }
 
@@ -512,7 +472,7 @@ const FILENAME_NOISE_WORDS = new Set([
     'live', 'good', 'moral', 'character', 'gmc', 'medical', 'med', 'health',
     '2x2', 'photo', 'picture', 'id', 'card', 'report', 'permanent', 'record',
     'copy', 'scanned', 'scan', 'final', 'signed', 'doc', 'document', 'page',
-    'jhs', 'shs', 'school', 'student', 'learner', 'file',
+    'jhs', 'shs', 'sshs', 'school', 'student', 'learner', 'file',
 ]);
 
 function formatStudentMatchItem(s) {
