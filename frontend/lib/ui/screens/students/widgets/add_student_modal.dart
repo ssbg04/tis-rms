@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:google_mlkit_document_scanner/google_mlkit_document_scanner.dart';
+import '../../../../core/utils/document_scanner_helper.dart';
 import 'package:desktop_drop/desktop_drop.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_sizes.dart';

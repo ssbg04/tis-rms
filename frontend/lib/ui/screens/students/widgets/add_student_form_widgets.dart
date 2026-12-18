@@ -450,22 +450,10 @@ class _OcrDropzoneState extends State<_OcrDropzone> {
   }
 
   Future<void> _takePhoto() async {
-    if (!Platform.isAndroid && !Platform.isIOS) return;
+    if (kIsWeb || (!Platform.isAndroid && !Platform.isIOS)) return;
     try {
-      final scanner = DocumentScanner(
-        options: DocumentScannerOptions(
-          documentFormats: const {DocumentFormat.jpeg},
-          mode: ScannerMode.full,
-          isGalleryImport: false,
-          pageLimit: 1,
-        ),
-      );
-
-      final result = await scanner.scanDocument();
-      scanner.close();
-
-      final images = result.images;
-      if (images != null && images.isNotEmpty) {
+      final images = await scanDocumentsWithCamera(maxPages: 1);
+      if (images.isNotEmpty) {
         final file = File(images.first);
         final bytes = _safeFileSize(file);
         final size = (bytes / (1024 * 1024)).toStringAsFixed(2);
@@ -474,23 +462,6 @@ class _OcrDropzoneState extends State<_OcrDropzone> {
         widget.onFileSelected(file, name, '$size MB');
       }
     } catch (e) {
-      if (e is PlatformException) {
-        final msg = e.message?.toLowerCase() ?? '';
-        final code = e.code.toLowerCase();
-        final details = e.details?.toString().toLowerCase() ?? '';
-        if (msg.contains('cancel') ||
-            code.contains('cancel') ||
-            details.contains('cancel') ||
-            msg.contains('operation cancelled')) {
-          return;
-        }
-      }
-      final str = e.toString().toLowerCase();
-      if (str.contains('operation cancelled') ||
-          str.contains('cancelled') ||
-          str.contains('canceled')) {
-        return;
-      }
       widget.onError?.call('Failed to scan document: $e');
     }
   }
