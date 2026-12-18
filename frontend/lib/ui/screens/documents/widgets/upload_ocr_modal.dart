@@ -142,6 +142,7 @@ class UploadOcrModal extends ConsumerStatefulWidget {
           color: isDark ? AppColors.darkBorder : Colors.grey.shade200,
         );
         final body = SingleChildScrollView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
           child: UploadOcrModal(
             prefilledStudentId: prefilledStudentId,
             prefilledLrn: prefilledLrn,
@@ -1724,26 +1725,25 @@ class _UploadOcrModalState extends ConsumerState<UploadOcrModal> {
       );
     }
 
-    return SingleChildScrollView(
+    return Column(
       key: const ValueKey('step0'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          if (widget.prefilledStudentId == null) _buildUploadModeToggle(isDark),
-          requirementsAsync.when(
-            loading: () => _isBatchByTypeMode
-                ? _buildBatchTypeSelectorSection([], isDark)
-                : _buildStudentSelectorSection([], isDark),
-            error: (_, _) => _isBatchByTypeMode
-                ? _buildBatchTypeSelectorSection([], isDark)
-                : _buildStudentSelectorSection([], isDark),
-            data: (reqs) => _isBatchByTypeMode
-                ? _buildBatchTypeSelectorSection(reqs, isDark)
-                : _buildStudentSelectorSection(reqs, isDark),
-          ),
-          dropArea,
-        ],
-      ),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (widget.prefilledStudentId == null) _buildUploadModeToggle(isDark),
+        requirementsAsync.when(
+          loading: () => _isBatchByTypeMode
+              ? _buildBatchTypeSelectorSection([], isDark)
+              : _buildStudentSelectorSection([], isDark),
+          error: (_, _) => _isBatchByTypeMode
+              ? _buildBatchTypeSelectorSection([], isDark)
+              : _buildStudentSelectorSection([], isDark),
+          data: (reqs) => _isBatchByTypeMode
+              ? _buildBatchTypeSelectorSection(reqs, isDark)
+              : _buildStudentSelectorSection(reqs, isDark),
+        ),
+        dropArea,
+      ],
     );
   }
 
@@ -2030,13 +2030,13 @@ class _UploadOcrModalState extends ConsumerState<UploadOcrModal> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final requirementsAsync = ref.watch(documentRequirementsProvider);
 
-    return SingleChildScrollView(
+    return Column(
       key: const ValueKey('step1'),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          // File list
-          requirementsAsync.when(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // File list
+        requirementsAsync.when(
             loading: () => const Center(
                 child: CircularProgressIndicator(color: AppColors.primaryGreen)),
             error: (e, _) => Text('Failed to load types: $e',
@@ -2153,8 +2153,7 @@ class _UploadOcrModalState extends ConsumerState<UploadOcrModal> {
             _buildDoneBanner()
           else
             _buildActionRow(),
-        ],
-      ),
+      ],
     );
   }
 

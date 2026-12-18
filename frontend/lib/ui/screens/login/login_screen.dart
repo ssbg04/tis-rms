@@ -801,6 +801,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> with SingleTickerProv
                                                       ),
                                                       const HolidayGreetingPill(
                                                         compact: true,
+                                                        onBrandSurface: true,
                                                       ),
                                                       if (!isCompactHeight) ...[
                                                         const SizedBox(
