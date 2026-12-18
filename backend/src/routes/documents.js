@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const documentController = require('../controllers/documentController');
-const { authenticateToken, authorizeRoles } = require('../middleware/auth');
+const { authenticateToken, authenticateThumbnailToken, authorizeRoles } = require('../middleware/auth');
 const { idempotencyMiddleware } = require('../middleware/idempotency');
 
 const idempotency = idempotencyMiddleware();
@@ -45,7 +45,7 @@ router.get('/:id/view', authenticateToken, documentController.viewDocument);
 router.get('/:id/versions', authenticateToken, documentController.getDocumentVersions);
 router.post('/:id/upload-version', authenticateToken, authorizeRoles('admin', 'teacher'), documentController.uploadMiddleware, documentController.uploadDocumentVersion);
 router.get('/:id/download', authenticateToken, documentController.downloadDocumentVersion);
-router.get('/:id/thumbnail', authenticateToken, documentController.getThumbnail);
+router.get('/:id/thumbnail', authenticateThumbnailToken, documentController.getThumbnail);
 router.post('/:id/copy', authenticateToken, authorizeRoles('admin', 'teacher'), documentController.copyDocument);
 router.patch('/:id/status', authenticateToken, authorizeRoles('admin', 'teacher'), documentController.updateStatus);
 router.post('/:id/restore', authenticateToken, authorizeRoles('admin', 'teacher'), documentController.restoreDocument);

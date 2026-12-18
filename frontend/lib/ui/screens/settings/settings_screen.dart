@@ -80,7 +80,6 @@ class UpperCaseTextFormatter extends TextInputFormatter {
 
 enum SettingsCategory {
   profile,
-  autoEnroll,
   reminders,
   uploadQueue,
   appearance,
@@ -141,6 +140,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   PackageInfo? _packageInfo;
   String? _architectureLabel;
   int _installerCacheSizeBytes = 0;
+  final ValueNotifier<int> _subpageRefreshTick = ValueNotifier<int>(0);
+
+  @override
+  void setState(VoidCallback fn) {
+    super.setState(fn);
+    _subpageRefreshTick.value++;
+  }
   bool _isClearingCache = false;
 
   void _collapseAllSections() {
@@ -297,6 +303,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   @override
   void dispose() {
+    _subpageRefreshTick.dispose();
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
     _tabListener?.close();
@@ -906,12 +913,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           if (widget.userRole == 'admin') ...[
             _buildSidebarGroupLabel('ADMINISTRATION', isDark),
             _buildSidebarNavItem(
-              icon: Icons.autorenew_rounded,
-              title: 'Student Auto-Enrollment',
-              category: SettingsCategory.autoEnroll,
-              isDark: isDark,
-            ),
-            _buildSidebarNavItem(
               icon: Icons.mark_email_read_outlined,
               title: 'Remind Teachers',
               category: SettingsCategory.reminders,
@@ -1149,14 +1150,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           headerTrailing: helpButton,
           child: _buildProfileSection(user, isDark),
         );
-      case SettingsCategory.autoEnroll:
-        return _buildSectionCard(
-          title: 'Student Enrollment Auto-Update',
-          subtitle: 'Configure automated grade-level advancement from School Forms.',
-          icon: Icons.autorenew_rounded,
-          headerTrailing: helpButton,
-          child: _buildAutoEnrollSection(isDark),
-        );
       case SettingsCategory.reminders:
         return _buildSectionCard(
           title: 'Remind Teachers',
@@ -1262,14 +1255,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 subtitle: 'Academic years, classes, teachers & auto-graduation',
                 trailing: const Icon(Icons.open_in_new_rounded, size: 18),
                 onTap: () => TeacherManagementModal.open(context),
-                isDark: isDark,
-              ),
-              _buildMobileTileDivider(isDark),
-              _buildMobileTile(
-                icon: Icons.autorenew_rounded,
-                title: 'Student Auto-Enrollment',
-                subtitle: 'Automated grade-level advancement',
-                onTap: () => _openSubpage(context, SettingsCategory.autoEnroll, user),
                 isDark: isDark,
               ),
               _buildMobileTileDivider(isDark),
@@ -1540,12 +1525,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         icon = Icons.person_outline_rounded;
         builder = (isDark) => _buildProfileSection(user, isDark);
         break;
-      case SettingsCategory.autoEnroll:
-        title = 'Auto-Enrollment';
-        subtitle = 'Student enrollment auto-update rules';
-        icon = Icons.autorenew_rounded;
-        builder = (isDark) => _buildAutoEnrollSection(isDark);
-        break;
       case SettingsCategory.reminders:
         title = 'Remind Teachers';
         subtitle = 'Teacher deadline email reminders';
@@ -1640,7 +1619,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             title: title,
                             subtitle: subtitle,
                             icon: icon,
-                            child: builder(isDark),
+                            child: ValueListenableBuilder<int>(
+                              valueListenable: _subpageRefreshTick,
+                              builder: (_, _, _) => builder(isDark),
+                            ),
                           ),
                         ),
                       ),
@@ -2075,151 +2057,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ],
       ),
     );
-  }
-
-  Widget _buildAutoEnrollSection(bool isDark) {
-    return Consumer(
-                          builder: (context, ref, _) {
-                            final sysSettingsAsync = ref.watch(systemSettingsProvider);
-                            final settingsMap = sysSettingsAsync.asData?.value ?? {};
-                            final isAutoEnrollEnabled =
-                                (settingsMap['auto_update_enrollment_from_sf'] ?? 'false') == 'true';
-                            final frequency = settingsMap['auto_update_enrollment_from_sf_frequency'] ?? 'immediate';
-                            final timeVal = settingsMap['auto_update_enrollment_from_sf_time'] ?? '00:00';
-                            final isDark = Theme.of(context).brightness == Brightness.dark;
-
-            return Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      const Icon(
-                                        Icons.auto_awesome_outlined,
-                                        color: AppColors.primaryGreen,
-                                        size: 24,
-                                      ),
-                                      const SizedBox(width: AppSizes.p12),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              'Auto-Update Enrollment',
-                                              style: TextStyle(
-                                                fontSize: 14,
-                                                fontWeight: FontWeight.w600,
-                                                color: Theme.of(context).colorScheme.onSurface,
-                                              ),
-                                            ),
-                                            const SizedBox(height: 2),
-                                            Text(
-                                              'Automatically extract Academic Year, Grade Level, and Section from SF10/SF9 documents',
-                                              style: TextStyle(
-                                                fontSize: 12,
-                                                color: isDark ? AppColors.darkTextSecondary : Colors.grey.shade600,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      Switch(
-                                        value: isAutoEnrollEnabled,
-                                        activeThumbColor: AppColors.primaryGreen,
-                                        onChanged: (val) {
-                                          ref
-                                              .read(systemSettingsProvider.notifier)
-                                              .updateSetting(
-                                                'auto_update_enrollment_from_sf',
-                                                val ? 'true' : 'false',
-                                              );
-                                        },
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: AppSizes.p16),
-                                  if (!isAutoEnrollEnabled)
-                                    Padding(
-                                      padding: const EdgeInsets.symmetric(vertical: 8.0),
-                                      child: Text(
-                                        'Auto-update from SF10/SF9 is currently disabled. Toggle the switch above to enable automatic extraction and updates.',
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          color: isDark ? AppColors.darkTextSecondary : Colors.grey.shade600,
-                                        ),
-                                      ),
-                                    ),
-                                  if (isAutoEnrollEnabled) ...[
-                                    Text(
-                                      'Update Frequency',
-                                      style: TextStyle(
-                                        fontSize: 14,
-                                        fontWeight: FontWeight.w600,
-                                        color: Theme.of(context).colorScheme.onSurface,
-                                      ),
-                                    ),
-                                    const SizedBox(height: AppSizes.p8),
-                                    Wrap(
-                                      spacing: 8,
-                                      runSpacing: 8,
-                                      children: [
-                                        _buildFrequencyChip(
-                                          ref: ref,
-                                          label: 'Immediate',
-                                          value: 'immediate',
-                                          currentValue: frequency,
-                                        ),
-                                        _buildFrequencyChip(
-                                          ref: ref,
-                                          label: 'Daily',
-                                          value: 'daily',
-                                          currentValue: frequency,
-                                        ),
-                                        _buildFrequencyChip(
-                                          ref: ref,
-                                          label: 'Weekly',
-                                          value: 'weekly',
-                                          currentValue: frequency,
-                                        ),
-                                        _buildFrequencyChip(
-                                          ref: ref,
-                                          label: 'Monthly',
-                                          value: 'monthly',
-                                          currentValue: frequency,
-                                        ),
-                                      ],
-                                    ),
-                                    if (frequency != 'immediate') ...[
-                                      const SizedBox(height: AppSizes.p16),
-                                      Row(
-                                        children: [
-                                          Icon(Icons.access_time, size: 18, color: Theme.of(context).colorScheme.onSurface.withValues(alpha: 0.6)),
-                                          const SizedBox(width: 8),
-                                          const Text(
-                                            'Execution Time:',
-                                            style: TextStyle(fontSize: 14, fontWeight: FontWeight.w500),
-                                          ),
-                                          const SizedBox(width: 12),
-                                          DropdownButton<String>(
-                                            value: _validTimeValue(timeVal),
-                                            underline: const SizedBox(),
-                                            items: _buildTimeDropdownItems(),
-                                            onChanged: (newTime) {
-                                              if (newTime != null) {
-                                                ref.read(systemSettingsProvider.notifier).updateSetting(
-                                                  'auto_update_enrollment_from_sf_time',
-                                                  newTime,
-                                                );
-                                              }
-                                            },
-                                          ),
-                                        ],
-                                      ),
-                                    ],
-                                  ],
-                                ],
-            );
-          },
-        );
   }
 
   Widget _buildTeacherRemindersSection(bool isDark) {
@@ -3583,11 +3420,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       Icon(
                         (_updateInfo != null && _updateInfo!.hasUpdate)
                             ? Icons.new_releases_rounded
-                            : Icons.info_outline_rounded,
+                            : (_updateInfo != null
+                                ? Icons.check_circle_outline_rounded
+                                : Icons.error_outline_rounded),
                         size: 18,
-                        color: (_updateInfo != null && _updateInfo!.hasUpdate)
+                        color: _updateInfo != null
                             ? AppColors.primaryGreen
-                            : (isDark ? AppColors.darkTextSecondary : Colors.grey.shade700),
+                            : Colors.orange.shade700,
                       ),
                       const SizedBox(width: 10),
                       Expanded(
@@ -3904,6 +3743,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         if (updateInfo.hasUpdate) {
           final assetLabel = updateInfo.assetName != null ? ' [${updateInfo.assetName}]' : '';
           _updateStatusMessage = 'New update available (${updateInfo.latestVersion})$assetLabel!';
+        } else {
+          _updateStatusMessage = 'Your application is up to date (v${updateInfo.currentVersion}).';
         }
       });
     } catch (_) {
@@ -4019,36 +3860,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Widget _buildFrequencyChip({
-    required WidgetRef ref,
-    required String label,
-    required String value,
-    required String currentValue,
-  }) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final isSelected = currentValue == value;
-    return ChoiceChip(
-      label: Text(
-        label,
-        style: TextStyle(
-          color: isSelected
-              ? Colors.white
-              : Theme.of(context).colorScheme.onSurface,
-          fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
-        ),
-      ),
-      selected: isSelected,
-      selectedColor: AppColors.primaryGreen,
-      backgroundColor: isDark ? AppColors.darkSurface2 : AppColors.pageBackground,
-      onSelected: (_) {
-        ref.read(systemSettingsProvider.notifier).updateSetting(
-          'auto_update_enrollment_from_sf_frequency',
-          value,
-        );
-      },
-    );
-  }
-
   Widget _buildThemeOptionCard({
     required String label,
     required IconData icon,
@@ -4137,37 +3948,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ),
       ),
     );
-  }
-
-  String _validTimeValue(String? val) {
-    const validTimes = [
-      '00:00', '01:00', '02:00', '03:00', '04:00', '05:00',
-      '06:00', '07:00', '08:00', '09:00', '10:00', '11:00',
-      '12:00', '13:00', '14:00', '15:00', '16:00', '17:00',
-      '18:00', '19:00', '20:00', '21:00', '22:00', '23:00',
-    ];
-    if (val != null && validTimes.contains(val)) return val;
-    return '00:00';
-  }
-
-  List<DropdownMenuItem<String>> _buildTimeDropdownItems() {
-    const times = [
-      '00:00', '01:00', '02:00', '03:00', '04:00', '05:00',
-      '06:00', '07:00', '08:00', '09:00', '10:00', '11:00',
-      '12:00', '13:00', '14:00', '15:00', '16:00', '17:00',
-      '18:00', '19:00', '20:00', '21:00', '22:00', '23:00',
-    ];
-    return times.map((t) {
-      final parts = t.split(':');
-      final hour = int.parse(parts[0]);
-      final suffix = hour >= 12 ? 'PM' : 'AM';
-      final displayHour = hour == 0 ? 12 : (hour > 12 ? hour - 12 : hour);
-      final displayTime = '${displayHour.toString().padLeft(2, '0')}:00 $suffix';
-      return DropdownMenuItem<String>(
-        value: t,
-        child: Text(displayTime, style: const TextStyle(fontSize: 14)),
-      );
-    }).toList();
   }
 }
 

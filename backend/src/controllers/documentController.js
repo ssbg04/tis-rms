@@ -321,20 +321,6 @@ exports.uploadDocument = (req, res) => {
 
         createNotification(null, 'Document Uploaded', `Document "${file.originalname}" (${documentType}) has been uploaded for ${studentName}.`, 'document', 'document', docId);
 
-        // Check auto-enrollment update if document is SF10 or SF9
-        try {
-            const sfEnrollmentService = require('../services/sfEnrollmentService');
-            sfEnrollmentService.autoEnrollFromSF({
-                studentId,
-                file: { path: file.path, originalname: file.originalname, mimetype: file.mimetype },
-                documentType,
-                userId: req.user?.id,
-                manual: false
-            }).catch(e => console.error('[uploadDocument] autoEnrollFromSF async error:', e.message));
-        } catch (sfErr) {
-            console.error('[uploadDocument] autoEnrollFromSF trigger error:', sfErr.message);
-        }
-
         res.status(201).json({ id: docId, message: 'Document uploaded successfully' });
     } catch (error) {
         console.error('Upload Error:', error);
@@ -375,6 +361,23 @@ exports.viewDocument = (req, res) => {
     }
 };
 
+function getThumbnailDir() {
+    if (process.env.UPLOAD_PATH) {
+        return path.join(path.resolve(process.env.UPLOAD_PATH), 'thumbnails');
+    }
+    const isBundled = path.basename(__dirname) === 'dist';
+    return path.resolve(__dirname, isBundled ? '../uploads/thumbnails' : '../../uploads/thumbnails');
+}
+
+function resolveDocFilePath(filePath) {
+    if (!filePath) return '';
+    if (fs.existsSync(filePath)) return path.resolve(filePath);
+    const isBundled = path.basename(__dirname) === 'dist';
+    const appRoot = path.resolve(__dirname, isBundled ? '..' : '../..');
+    const candidate = path.resolve(appRoot, filePath);
+    return fs.existsSync(candidate) ? candidate : path.resolve(filePath);
+}
+
 exports.getThumbnail = async (req, res) => {
     try {
         const doc = db.prepare('SELECT id, student_id, file_path, file_name FROM documents WHERE id = ?').get(req.params.id);
@@ -392,14 +395,15 @@ exports.getThumbnail = async (req, res) => {
             }
         }
 
-        if (!fs.existsSync(doc.file_path)) {
+        const resolvedFilePath = resolveDocFilePath(doc.file_path);
+        if (!resolvedFilePath || !fs.existsSync(resolvedFilePath)) {
             return res.status(404).json({ message: 'File not found on server' });
         }
 
-        const ext = path.extname(doc.file_name || doc.file_path).toLowerCase();
+        const ext = path.extname(doc.file_name || resolvedFilePath).toLowerCase();
         const imageExtensions = ['.jpg', '.jpeg', '.png', '.webp', '.bmp', '.gif'];
         
-        const thumbnailDir = path.resolve('./uploads/thumbnails');
+        const thumbnailDir = getThumbnailDir();
         if (!fs.existsSync(thumbnailDir)) {
             fs.mkdirSync(thumbnailDir, { recursive: true });
         }
@@ -407,71 +411,46 @@ exports.getThumbnail = async (req, res) => {
         if (imageExtensions.includes(ext)) {
             const thumbnailPath = path.join(thumbnailDir, `thumb_img_${doc.id}.webp`);
             if (fs.existsSync(thumbnailPath)) {
-                res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+                res.setHeader('Cache-Control', 'private, max-age=3600');
                 return res.sendFile(thumbnailPath);
             }
 
             try {
-                await sharp(path.resolve(doc.file_path))
+                await sharp(resolvedFilePath)
                     .resize(300, 300, { fit: 'inside', withoutEnlargement: true })
                     .webp({ quality: 80 })
                     .toFile(thumbnailPath);
 
                 if (fs.existsSync(thumbnailPath)) {
-                    res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+                    res.setHeader('Cache-Control', 'private, max-age=3600');
                     return res.sendFile(thumbnailPath);
                 }
             } catch (sharpErr) {
                 console.warn(`[getThumbnail] Sharp image resize failed for doc ${doc.id}:`, sharpErr.message);
             }
 
-            res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
-            return res.sendFile(path.resolve(doc.file_path));
+            res.setHeader('Cache-Control', 'private, max-age=3600');
+            return res.sendFile(resolvedFilePath);
         }
 
         if (ext === '.pdf') {
             const thumbnailPath = path.join(thumbnailDir, `thumb_${doc.id}.png`);
             if (fs.existsSync(thumbnailPath)) {
-                res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+                res.setHeader('Cache-Control', 'private, max-age=3600');
                 return res.sendFile(thumbnailPath);
             }
 
-            // Generate page 1 thumbnail using Ghostscript at 72 dpi (sandboxed with -dSAFER)
-            const gsArgs = [
-                '-dQUIET', '-dSAFER', '-dBATCH', '-dNOPAUSE', '-dNOPROMPT',
-                '-sDEVICE=png16m',
-                '-dTextAlphaBits=4', '-dGraphicsAlphaBits=4',
-                '-r72',
-                '-dFirstPage=1', '-dLastPage=1',
-                `-sOutputFile=${thumbnailPath}`,
-                path.resolve(doc.file_path)
-            ];
-
-            const isWindows = process.platform === 'win32';
-            const gsExecOpts = { timeout: 30000 };
+            // Generate page 1 thumbnail using MuPDF (falls back to Ghostscript) at 72 dpi
             try {
-                if (isWindows) {
-                    try {
-                        await execFileAsync('gswin64c', gsArgs, gsExecOpts);
-                    } catch (err) {
-                        if (err.code === 'ENOENT') {
-                            try {
-                                await execFileAsync('gs', gsArgs, gsExecOpts);
-                            } catch (fallbackErr) {
-                                await execFileAsync('gswin32c', gsArgs, gsExecOpts);
-                            }
-                        } else throw err;
-                    }
-                } else {
-                    await execFileAsync('gs', gsArgs, gsExecOpts);
-                }
+                const { renderPdfPageToPng } = require('../services/pdfOcrEngine');
+                await renderPdfPageToPng(resolvedFilePath, thumbnailPath, 72, 1, 30000);
 
                 if (fs.existsSync(thumbnailPath)) {
-                    res.setHeader('Cache-Control', 'public, max-age=86400, immutable');
+                    res.setHeader('Cache-Control', 'private, max-age=3600');
                     return res.sendFile(thumbnailPath);
                 }
             } catch (err) {
-                console.error('[getThumbnail] Ghostscript thumbnail generation failed:', err.message);
+                console.error('[getThumbnail] PDF thumbnail generation failed:', err.message);
             }
         }
 
@@ -1443,7 +1422,7 @@ exports.permanentDeleteDocument = (req, res) => {
             fs.unlinkSync(doc.file_path);
         }
 
-        const thumbnailDir = path.resolve('./uploads/thumbnails');
+        const thumbnailDir = getThumbnailDir();
         const imgThumb = path.join(thumbnailDir, `thumb_img_${req.params.id}.webp`);
         const pdfThumb = path.join(thumbnailDir, `thumb_${req.params.id}.png`);
         if (fs.existsSync(imgThumb)) {
@@ -1486,7 +1465,7 @@ exports.bulkPermanentDelete = (req, res) => {
         `);
         const deleteStmt = db.prepare('DELETE FROM documents WHERE id = ?');
         const deleteTrashStmt = db.prepare('DELETE FROM recent_deleted WHERE document_id = ?');
-        const thumbnailDir = path.resolve('./uploads/thumbnails');
+        const thumbnailDir = getThumbnailDir();
 
         db.transaction(() => {
             for (const id of ids) {

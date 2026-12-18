@@ -512,10 +512,15 @@ exports.createStudent = (req, res) => {
     const existing = db.prepare('SELECT id FROM students WHERE lrn = ?').get(lrn.trim());
     if (existing) return res.status(409).json({ message: `A student with LRN ${lrn} already exists.` });
 
+    const fnUpper = firstName.trim().toUpperCase();
+    const mnUpper = middleName?.trim() ? middleName.trim().toUpperCase() : null;
+    const lnUpper = lastName.trim().toUpperCase();
+    const extUpper = extension?.trim() ? extension.trim().toUpperCase() : null;
+
     // ---- Duplicate Name check ----
-    const existingByName = findDuplicateStudentByName(firstName, middleName, lastName);
+    const existingByName = findDuplicateStudentByName(fnUpper, mnUpper, lnUpper);
     if (existingByName) {
-        const fullName = [firstName, middleName, lastName].filter(Boolean).map(s => s.trim()).join(' ');
+        const fullName = [fnUpper, mnUpper, lnUpper].filter(Boolean).join(' ');
         return res.status(409).json({
             message: `A student named "${fullName}" already exists (LRN: ${existingByName.lrn}).`
         });
@@ -529,10 +534,10 @@ exports.createStudent = (req, res) => {
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             `).run(
                 lrn.trim(),
-                firstName.trim(),
-                middleName?.trim() || null,
-                lastName.trim(),
-                extension?.trim()  || null,
+                fnUpper,
+                mnUpper,
+                lnUpper,
+                extUpper,
                 sex,
                 birthDate || null,
                 is4ps ? 1 : 0
@@ -732,10 +737,15 @@ exports.updateStudent = (req, res) => {
     const duplicate = db.prepare('SELECT id FROM students WHERE lrn = ? AND id != ?').get(lrn.trim(), id);
     if (duplicate) return res.status(409).json({ message: `Another student already has LRN ${lrn}.` });
 
+    const fnUpper = firstName.trim().toUpperCase();
+    const mnUpper = middleName?.trim() ? middleName.trim().toUpperCase() : null;
+    const lnUpper = lastName.trim().toUpperCase();
+    const extUpper = extension?.trim() ? extension.trim().toUpperCase() : null;
+
     // ---- Duplicate Name check (excluding self) ----
-    const duplicateName = findDuplicateStudentByName(firstName, middleName, lastName, id);
+    const duplicateName = findDuplicateStudentByName(fnUpper, mnUpper, lnUpper, id);
     if (duplicateName) {
-        const fullName = [firstName, middleName, lastName].filter(Boolean).map(s => s.trim()).join(' ');
+        const fullName = [fnUpper, mnUpper, lnUpper].filter(Boolean).join(' ');
         return res.status(409).json({
             message: `Another student named "${fullName}" already exists (LRN: ${duplicateName.lrn}).`
         });
@@ -750,10 +760,10 @@ exports.updateStudent = (req, res) => {
                 WHERE id = ?
             `).run(
                 lrn.trim(),
-                firstName.trim(),
-                middleName?.trim() || null,
-                lastName.trim(),
-                extension?.trim()  || null,
+                fnUpper,
+                mnUpper,
+                lnUpper,
+                extUpper,
                 sex,
                 birthDate || null,
                 status || 'Enrolled',
@@ -1474,87 +1484,6 @@ exports.deleteEnrollment = (req, res) => {
     } catch (error) {
         console.error('deleteEnrollment error:', error);
         res.status(500).json({ message: 'Failed to delete enrollment', error: error.message });
-    }
-};
-
-// ============================================================
-// POST /api/students/:id/ocr-enrollment
-// ============================================================
-exports.scanEnrollmentFromSF = async (req, res) => {
-    try {
-        const studentId = req.params.id;
-        const docs = db.prepare(`
-            SELECT * FROM documents
-            WHERE student_id = ? AND deleted_at IS NULL
-              AND (
-                document_type LIKE '%SF10%' OR document_type LIKE '%SF9%'
-                OR document_type LIKE '%Form 10%' OR document_type LIKE '%Form 9%'
-                OR document_type LIKE '%Form 137%' OR document_type LIKE '%Form 138%'
-                OR document_type LIKE '%School Form 10%' OR document_type LIKE '%School Form 9%'
-                OR document_type LIKE '%Report Card%' OR document_type LIKE '%Permanent Record%'
-                OR document_type LIKE '%SF1%' OR document_type LIKE '%SF-1%'
-                OR file_name LIKE '%sf10%' OR file_name LIKE '%sf9%'
-                OR file_name LIKE '%form 137%' OR file_name LIKE '%form 138%'
-                OR file_name LIKE '%form 10%' OR file_name LIKE '%form 9%'
-                OR file_name LIKE '%sf1%' OR file_name LIKE '%report card%'
-              )
-            ORDER BY id DESC
-        `).all(studentId);
-
-        if (!docs || docs.length === 0) {
-            return res.status(404).json({
-                success: false,
-                message: 'No SF10 or SF9 document found for this student. Auto Enrollment supports only SF9 and SF10 documents.'
-            });
-        }
-
-        const sfEnrollmentService = require('../services/sfEnrollmentService');
-        const seenKey = new Set();
-        const records = [];
-        let lastExtracted = null;
-        let lastError = null;
-
-        for (const doc of docs) {
-            const result = await sfEnrollmentService.extractEnrollmentData({
-                file: { path: doc.file_path, originalname: doc.file_name },
-                documentType: doc.document_type,
-                manual: true
-            });
-            if (!result.ok) {
-                lastError = result.message;
-                continue;
-            }
-            lastExtracted = result.extracted;
-            for (const rec of result.uniqueRecords) {
-                const gradeNum = parseInt(String(rec.gradeLevel).replace(/\D/g, ''), 10);
-                const key = `${gradeNum}_${(rec.schoolYear || '').trim()}_${(rec.section || '').trim()}`.toLowerCase();
-                if (seenKey.has(key)) continue;
-                seenKey.add(key);
-                records.push({
-                    gradeLevel: String(gradeNum),
-                    section: (rec.section || '').trim(),
-                    schoolYear: (rec.schoolYear || '').trim(),
-                    adviserName: rec.adviserName || '',
-                    semester: rec.semester || ''
-                });
-            }
-        }
-
-        if (records.length === 0) {
-            return res.status(400).json({
-                success: false,
-                message: lastError || 'No Grade 7-12 enrollment records could be extracted from the SF10/SF9 documents.'
-            });
-        }
-
-        return res.json({
-            success: true,
-            message: `Scanned ${records.length} enrollment record(s). Review before saving.`,
-            data: { extracted: lastExtracted, records }
-        });
-    } catch (error) {
-        console.error('scanEnrollmentFromSF error:', error);
-        res.status(500).json({ success: false, message: 'Failed to scan SF10/SF9 for enrollment', error: error.message });
     }
 };
 

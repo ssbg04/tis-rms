@@ -11,15 +11,12 @@ import 'package:desktop_drop/desktop_drop.dart';
 import '../../../../core/constants/app_colors.dart';
 import '../../../../core/constants/app_sizes.dart';
 import '../../../../domain/entities/setup_models.dart';
-import '../../../../domain/entities/ocr_result_model.dart';
 import '../../../../domain/entities/document_requirement_model.dart';
-import '../../../../domain/repositories/student_repository.dart';
 import '../../../providers/setup_provider.dart';
 import '../../../providers/ocr_provider.dart';
 import '../../../providers/student_provider.dart';
 import '../../../providers/document_provider.dart';
 import '../../documents/widgets/document_preview_modal.dart';
-import 'ocr_enrollment_validation_modal.dart';
 import 'student_form_helpers.dart';
 import 'bulk_ocr_import_dialog.dart';
 import '../../../shared/widgets/app_button_loader.dart';
@@ -74,12 +71,11 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
   int? _selectedSectionId;
   String? _trackStrand;
 
-  /// Enrollments accepted from the OCR review dialog; auto-fill the
-  /// enrollment step and are created with the student on save.
-  final List<OcrEnrollmentPrefill> _ocrSavedEnrollments = [];
-
   File? _ocrScannedFile;
   String? _ocrScannedDocType;
+  String? _ocrDetectedLevel; // 'JHS' or 'SHS'
+  int? _selectedOcrRequirementId;
+  bool _ocrRequirementUserOverridden = false;
   bool _saveOcrDocumentToRecords = true;
   bool _showOcrPreview = true;
   double? _lastRequestedSheetWidth;
@@ -171,8 +167,7 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
         _lastNameController.text.isNotEmpty ||
         _extController.text.isNotEmpty ||
         _selectedDob != null ||
-        _ocrScannedFile != null ||
-        _ocrSavedEnrollments.isNotEmpty;
+        _ocrScannedFile != null;
   }
 
   void _confirmClose() {
@@ -208,23 +203,7 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
 
   String? _detectDocType(String fileName) {
     final lower = fileName.toLowerCase();
-    if (lower.contains('sf9') ||
-        lower.contains('sf-9') ||
-        lower.contains('sf 9') ||
-        lower.contains('report card') ||
-        lower.contains('reportcard') ||
-        lower.contains('student report card') ||
-        lower.contains('form 138') ||
-        lower.contains('form-138') ||
-        lower.contains('form138') ||
-        lower.contains('school form 9') ||
-        lower.contains('school-form-9') ||
-        lower.contains('sf1 for jhs') ||
-        lower.contains('sf1') ||
-        lower.contains('sf-1') ||
-        lower.contains('sf 1')) {
-      return 'SF9';
-    }
+    // Check SF10 BEFORE SF9 so "sf10" / "form 137" never false-matches SF9/SF1
     if (lower.contains('sf10') ||
         lower.contains('sf-10') ||
         lower.contains('sf 10') ||
@@ -241,6 +220,144 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
         lower.contains('form 10') ||
         lower.contains('form-10')) {
       return 'SF10';
+    }
+    if (lower.contains('sf9') ||
+        lower.contains('sf-9') ||
+        lower.contains('sf 9') ||
+        lower.contains('report card') ||
+        lower.contains('reportcard') ||
+        lower.contains('student report card') ||
+        lower.contains('form 138') ||
+        lower.contains('form-138') ||
+        lower.contains('form138') ||
+        lower.contains('school form 9') ||
+        lower.contains('school-form-9') ||
+        lower.contains('form 9') ||
+        lower.contains('form-9')) {
+      return 'SF9';
+    }
+    return null;
+  }
+
+  /// Detects whether a scanned document belongs to `'JHS'` or `'SHS'` from
+  /// its filename, OCR-extracted grade level, or SHS track/strand.
+  String? _detectSchoolLevel({
+    String? fileName,
+    String? ocrGradeLevel,
+    String? ocrTrackStrand,
+  }) {
+    final lower = (fileName ?? '').toLowerCase();
+    if (lower.contains('sshs') ||
+        lower.contains('shs') ||
+        lower.contains('senior high') ||
+        lower.contains('senior-high') ||
+        lower.contains('senior_high') ||
+        RegExp(r'\b(grade|gr\.?|g)[\s_-]*(11|12)\b').hasMatch(lower)) {
+      return 'SHS';
+    }
+    if (lower.contains('jhs') ||
+        lower.contains('junior high') ||
+        lower.contains('junior-high') ||
+        lower.contains('junior_high') ||
+        RegExp(r'\b(grade|gr\.?|g)[\s_-]*(7|8|9|10)\b').hasMatch(lower)) {
+      return 'JHS';
+    }
+    final gradeNum = int.tryParse(
+      (ocrGradeLevel ?? '').replaceAll(RegExp(r'\D'), ''),
+    );
+    if (gradeNum != null) {
+      if (gradeNum >= 11 && gradeNum <= 12) return 'SHS';
+      if (gradeNum >= 7 && gradeNum <= 10) return 'JHS';
+    }
+    if ((ocrTrackStrand ?? '').trim().isNotEmpty) {
+      return 'SHS';
+    }
+    return null;
+  }
+
+  /// Auto-matches a database [DocumentRequirementModel] for the scanned OCR
+  /// document type (`SF10`, `SF9`, etc.) and student level (`JHS` / `SHS`).
+  DocumentRequirementModel? _autoMatchOcrRequirement(
+    List<DocumentRequirementModel> reqs, {
+    String? docType,
+    int? gradeLevel,
+    String? detectedLevel,
+  }) {
+    final enabled = reqs.where((r) => r.isEnabled).toList();
+    if (enabled.isEmpty) return null;
+
+    final dType = (docType ?? '').trim().toLowerCase();
+    // Prefer the level detected directly from the scanned document (e.g. SSHS/SHS/JHS)
+    // over the Enrollment step's default gradeLevel (which initializes to Grade 7).
+    final targetLevel = (detectedLevel != null && detectedLevel.isNotEmpty)
+        ? detectedLevel.toUpperCase()
+        : (gradeLevel != null ? (gradeLevel >= 11 ? 'SHS' : 'JHS') : null);
+
+    bool matchesType(DocumentRequirementModel r) {
+      if (dType.isEmpty) return false;
+      final rName = r.name.toLowerCase();
+      if (dType == 'sf10') {
+        return rName.contains('sf10') ||
+            rName.contains('sf-10') ||
+            rName.contains('sf 10') ||
+            rName.contains('137') ||
+            rName.contains('permanent record') ||
+            rName.contains('school form 10') ||
+            rName.contains('form 10');
+      }
+      if (dType == 'sf9') {
+        return rName.contains('sf9') ||
+            rName.contains('sf-9') ||
+            rName.contains('sf 9') ||
+            rName.contains('138') ||
+            rName.contains('report card') ||
+            rName.contains('school form 9') ||
+            rName.contains('form 9');
+      }
+      return rName.contains(dType);
+    }
+
+    bool isExplicitLevelMatch(DocumentRequirementModel r) {
+      if (targetLevel == null) return false;
+      final otherLevel = targetLevel == 'SHS' ? 'JHS' : 'SHS';
+      final nameUp = r.name.toUpperCase();
+      final catUp = r.category.toUpperCase();
+      final levelsUp = r.schoolLevels.toUpperCase();
+      final nameHasTarget = nameUp.contains(targetLevel) ||
+          (targetLevel == 'SHS' && nameUp.contains('SENIOR HIGH')) ||
+          (targetLevel == 'JHS' && nameUp.contains('JUNIOR HIGH'));
+      final nameHasOther = nameUp.contains(otherLevel) ||
+          (otherLevel == 'SHS' && nameUp.contains('SENIOR HIGH')) ||
+          (otherLevel == 'JHS' && nameUp.contains('JUNIOR HIGH'));
+      if (nameHasTarget && !nameHasOther) return true;
+      if (catUp == targetLevel && !nameHasOther) return true;
+      if (levelsUp == targetLevel && !nameHasOther) return true;
+      return false;
+    }
+
+    bool supportsLevel(DocumentRequirementModel r) {
+      if (targetLevel == null) return true;
+      final otherLevel = targetLevel == 'SHS' ? 'JHS' : 'SHS';
+      final nameUp = r.name.toUpperCase();
+      final catUp = r.category.toUpperCase();
+      final levelsUp = r.schoolLevels.toUpperCase();
+      if (nameUp.contains(otherLevel) && !nameUp.contains(targetLevel)) {
+        return false;
+      }
+      return catUp == targetLevel || levelsUp.contains(targetLevel);
+    }
+
+    // 1. Prefer exact type + explicit JHS/SHS requirement (e.g. "SF10 (SHS)")
+    for (final r in enabled) {
+      if (matchesType(r) && isExplicitLevelMatch(r)) return r;
+    }
+    // 2. Next prefer exact type + requirement supporting that level (e.g. JHS,SHS)
+    for (final r in enabled) {
+      if (matchesType(r) && supportsLevel(r)) return r;
+    }
+    // 3. Fallback to any enabled requirement matching the doc type
+    for (final r in enabled) {
+      if (matchesType(r)) return r;
     }
     return null;
   }
@@ -375,6 +492,16 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
 
     if (docType == null || !mounted) return;
     _ocrScannedDocType = docType;
+    _ocrDetectedLevel = _detectSchoolLevel(fileName: fileName);
+    _ocrRequirementUserOverridden = false;
+    final loadedReqs =
+        ref.read(documentRequirementsProvider).asData?.value ?? [];
+    _selectedOcrRequirementId = _autoMatchOcrRequirement(
+      loadedReqs,
+      docType: docType,
+      gradeLevel: _selectedGradeLevel,
+      detectedLevel: _ocrDetectedLevel,
+    )?.id;
     _saveOcrDocumentToRecords = true;
     setState(() {
       _isLoading = true;
@@ -388,25 +515,38 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
       setState(() {
         if (ocrResult.lrn.isNotEmpty) _lrnController.text = ocrResult.lrn;
         if (ocrResult.firstName.isNotEmpty) {
-          _firstNameController.text = ocrResult.firstName;
+          _firstNameController.text = ocrResult.firstName.trim().toUpperCase();
         }
         if (ocrResult.lastName.isNotEmpty) {
-          _lastNameController.text = ocrResult.lastName;
+          _lastNameController.text = ocrResult.lastName.trim().toUpperCase();
         }
-        _middleNameController.text = ocrResult.middleName;
-        _extController.text = ocrResult.extension;
+        _middleNameController.text = ocrResult.middleName.trim().toUpperCase();
+        _extController.text = ocrResult.extension.trim().toUpperCase();
         if (ocrResult.sex == 'Male' || ocrResult.sex == 'Female') {
           _selectedSex = ocrResult.sex;
         }
         if (ocrResult.dob != null && ocrResult.dob!.isNotEmpty) {
           _selectedDob = _parseFlexibleDob(ocrResult.dob);
         }
+        _ocrDetectedLevel = _detectSchoolLevel(
+          fileName: fileName,
+          ocrGradeLevel: ocrResult.gradeLevel,
+          ocrTrackStrand: ocrResult.trackStrand,
+        );
+        if (!_ocrRequirementUserOverridden) {
+          final currentReqs =
+              ref.read(documentRequirementsProvider).asData?.value ?? [];
+          _selectedOcrRequirementId = _autoMatchOcrRequirement(
+            currentReqs,
+            docType: _ocrScannedDocType,
+            gradeLevel: _selectedGradeLevel,
+            detectedLevel: _ocrDetectedLevel,
+          )?.id;
+        }
         _ocrScannedFile = file;
         _showOcrPreview = true;
         _currentStep = 1;
       });
-
-      await _offerOcrEnrollment(ocrResult, docType);
     } catch (e) {
       if (!mounted) return;
       final raw = e.toString();
@@ -417,45 +557,6 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
         setState(() => _isLoading = false);
       }
     }
-  }
-
-  /// For SF9/SF10 scans with a Grade 7-12 level, let the user review and
-  /// edit the detected enrollment(s) (academic year, grade level, section).
-  /// Accepted enrollments are appended to [_ocrSavedEnrollments] and the
-  /// enrollment step auto-fills with the last accepted one.
-  Future<void> _offerOcrEnrollment(
-    OcrResultModel ocrResult,
-    String docType,
-  ) async {
-    if (docType != 'SF9' && docType != 'SF10') return;
-    final gradeNum = int.tryParse(ocrResult.gradeLevel.replaceAll(RegExp(r'\D'), ''));
-    if (gradeNum == null || gradeNum < 7 || gradeNum > 12) return;
-    if (!mounted) return;
-
-    final accepted = await OcrEnrollmentValidationModal.showForAddStudent(
-      context,
-      records: [
-        OcrEnrollmentRecord(
-          gradeLevel: gradeNum.toString(),
-          section: ocrResult.section,
-          schoolYear: ocrResult.schoolYear,
-        ),
-      ],
-    );
-    if (!mounted || accepted.isEmpty) return;
-
-    setState(() {
-      _ocrSavedEnrollments.clear();
-      _ocrSavedEnrollments.addAll(accepted);
-      final last = accepted.last;
-      _selectedAcademicYearId = last.academicYearId;
-      _selectedGradeLevel = last.gradeLevel;
-      _selectedSectionId = last.sectionId;
-      _trackStrand = ocrResult.trackStrand.trim().isEmpty
-          ? null
-          : ocrResult.trackStrand.trim();
-      _trackStrandController.text = _trackStrand ?? '';
-    });
   }
 
   String? _validateLRN(String? value) {
@@ -496,14 +597,14 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
       final notifier = ref.read(studentMutationProvider.notifier);
       final studentId = await notifier.createStudent(
         lrn: _lrnController.text.trim(),
-        firstName: _firstNameController.text.trim(),
+        firstName: _firstNameController.text.trim().toUpperCase(),
         middleName: _middleNameController.text.trim().isEmpty
             ? null
-            : _middleNameController.text.trim(),
-        lastName: _lastNameController.text.trim(),
+            : _middleNameController.text.trim().toUpperCase(),
+        lastName: _lastNameController.text.trim().toUpperCase(),
         extension: _extController.text.trim().isEmpty
             ? null
-            : _extController.text.trim(),
+            : _extController.text.trim().toUpperCase(),
         sex: _selectedSex,
         birthDate: _selectedDob,
         academicYearId: _selectedAcademicYearId!,
@@ -517,33 +618,25 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
       if (_saveOcrDocumentToRecords && _ocrScannedFile != null && mounted) {
         try {
           final docRepo = ref.read(documentRepositoryProvider);
-          final docType = _ocrScannedDocType ?? 'SF9';
+          final reqs = ref.read(documentRequirementsProvider).asData?.value ?? [];
+          DocumentRequirementModel? selectedReq;
+          if (_selectedOcrRequirementId != null) {
+            selectedReq = reqs
+                .cast<DocumentRequirementModel?>()
+                .firstWhere(
+                  (r) => r?.id == _selectedOcrRequirementId,
+                  orElse: () => null,
+                );
+          }
+          selectedReq ??= _autoMatchOcrRequirement(
+            reqs,
+            docType: _ocrScannedDocType,
+            gradeLevel: _selectedGradeLevel,
+            detectedLevel: _ocrDetectedLevel,
+          );
 
-          int? reqId;
-          try {
-            final reqs = ref.read(documentRequirementsProvider).asData?.value ?? [];
-            final match = reqs.cast<DocumentRequirementModel?>().firstWhere(
-              (r) {
-                if (r == null) return false;
-                final rName = r.name.toLowerCase();
-                final dType = docType.toLowerCase();
-                if (dType == 'sf9') {
-                  return rName.contains('sf9') ||
-                      rName.contains('sf-9') ||
-                      rName.contains('138') ||
-                      rName.contains('report card');
-                } else if (dType == 'sf10') {
-                  return rName.contains('sf10') ||
-                      rName.contains('sf-10') ||
-                      rName.contains('137') ||
-                      rName.contains('permanent record');
-                }
-                return rName.contains(dType);
-              },
-              orElse: () => null,
-            );
-            reqId = match?.id;
-          } catch (_) {}
+          final docType = selectedReq?.name ?? _ocrScannedDocType ?? 'SF10';
+          final reqId = selectedReq?.id;
 
           await docRepo.uploadDocumentFile(
             studentId: studentId,
@@ -587,7 +680,7 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
             child: OcrScanningAnimation(
               title: 'Scanning Student Document',
               subtitle:
-                  'Automatically extracting student profile and enrollment records',
+                  'Automatically extracting student profile information',
               fileName: _ocrScannedFile != null ? _scannedFileName : null,
             ),
           )
@@ -822,8 +915,10 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
                           _errorMessage = null;
                           _ocrScannedFile = null;
                           _ocrScannedDocType = null;
+                          _ocrDetectedLevel = null;
+                          _selectedOcrRequirementId = null;
+                          _ocrRequirementUserOverridden = false;
                           _saveOcrDocumentToRecords = true;
-                          _ocrSavedEnrollments.clear();
                           _lrnController.clear();
                           _firstNameController.clear();
                           _middleNameController.clear();
@@ -1296,76 +1391,6 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (_ocrSavedEnrollments.isNotEmpty) ...[
-            Container(
-              padding: const EdgeInsets.all(AppSizes.p12),
-              decoration: BoxDecoration(
-                color: AppColors.primaryGreen.withValues(alpha: 0.07),
-                borderRadius: BorderRadius.circular(AppSizes.radiusMedium),
-                border: Border.all(
-                  color: AppColors.primaryGreen.withValues(alpha: 0.25),
-                ),
-              ),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Icon(
-                    Icons.check_circle_outline,
-                    size: 18,
-                    color: AppColors.primaryGreen,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _ocrSavedEnrollments.length == 1
-                          ? 'Enrollment saved from OCR scan: Grade '
-                              '${_ocrSavedEnrollments.first.gradeLevel} · '
-                              '${_ocrSavedEnrollments.first.sectionName} · '
-                              'SY ${_ocrSavedEnrollments.first.schoolYear} — '
-                              'verify before saving the student.'
-                          : '${_ocrSavedEnrollments.length} enrollments saved '
-                              'from OCR scans — verify before saving the '
-                              'student.',
-                      style: const TextStyle(fontSize: 13),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            if (_ocrSavedEnrollments.length > 1) ...[
-              const SizedBox(height: AppSizes.p8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  for (final e in _ocrSavedEnrollments)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 5,
-                      ),
-                      decoration: BoxDecoration(
-                        color: AppColors.primaryGreen.withValues(alpha: 0.07),
-                        borderRadius: BorderRadius.circular(20),
-                        border: Border.all(
-                          color: AppColors.primaryGreen.withValues(alpha: 0.25),
-                        ),
-                      ),
-                      child: Text(
-                        'Grade ${e.gradeLevel} · ${e.sectionName} · '
-                        'SY ${e.schoolYear}',
-                        style: const TextStyle(
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          color: AppColors.primaryGreen,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ],
-            const SizedBox(height: AppSizes.p16),
-          ],
           const SectionLabel(label: 'ENROLLMENT DETAILS'),
           const SizedBox(height: AppSizes.p12),
 
@@ -1550,56 +1575,156 @@ class _AddStudentModalState extends ConsumerState<AddStudentModal> {
           ],
           if (_ocrScannedFile != null) ...[
             const SizedBox(height: AppSizes.p20),
-            Container(
-              decoration: BoxDecoration(
-                color: _saveOcrDocumentToRecords
-                    ? AppColors.primaryGreen.withValues(alpha: isDark ? 0.12 : 0.06)
-                    : (isDark ? AppColors.darkSurfaceCard : Colors.grey.shade50),
-                borderRadius: BorderRadius.circular(AppSizes.radiusMedium),
-                border: Border.all(
-                  color: _saveOcrDocumentToRecords
-                      ? AppColors.primaryGreen.withValues(alpha: 0.35)
-                      : (isDark ? AppColors.darkBorder : Colors.grey.shade300),
-                ),
-              ),
-              child: SwitchListTile(
-                value: _saveOcrDocumentToRecords,
-                activeThumbColor: AppColors.primaryGreen,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                title: Row(
-                  children: [
-                    Icon(
-                      Icons.cloud_upload_outlined,
-                      size: 20,
+            Builder(
+              builder: (ctx) {
+                final reqsAsync = ref.watch(documentRequirementsProvider);
+                final allReqs = (reqsAsync.asData?.value ?? [])
+                    .where((r) => r.isEnabled)
+                    .toList();
+
+                // Auto-pick matching database requirement if not manually overridden
+                final autoMatch = _autoMatchOcrRequirement(
+                  allReqs,
+                  docType: _ocrScannedDocType,
+                  gradeLevel: _selectedGradeLevel,
+                  detectedLevel: _ocrDetectedLevel,
+                );
+                int? effectiveReqId = _ocrRequirementUserOverridden
+                    ? _selectedOcrRequirementId
+                    : (autoMatch?.id ?? _selectedOcrRequirementId);
+                if (effectiveReqId != null &&
+                    !allReqs.any((r) => r.id == effectiveReqId)) {
+                  effectiveReqId = autoMatch?.id;
+                }
+                if (!_ocrRequirementUserOverridden &&
+                    effectiveReqId != _selectedOcrRequirementId) {
+                  _selectedOcrRequirementId = effectiveReqId;
+                }
+
+                final selectedReq = effectiveReqId == null
+                    ? null
+                    : allReqs
+                        .cast<DocumentRequirementModel?>()
+                        .firstWhere(
+                          (r) => r?.id == effectiveReqId,
+                          orElse: () => null,
+                        );
+                final displayType =
+                    selectedReq?.name ?? _ocrScannedDocType ?? 'Document';
+
+                return Container(
+                  decoration: BoxDecoration(
+                    color: _saveOcrDocumentToRecords
+                        ? AppColors.primaryGreen
+                            .withValues(alpha: isDark ? 0.12 : 0.06)
+                        : (isDark
+                            ? AppColors.darkSurfaceCard
+                            : Colors.grey.shade50),
+                    borderRadius: BorderRadius.circular(AppSizes.radiusMedium),
+                    border: Border.all(
                       color: _saveOcrDocumentToRecords
-                          ? AppColors.primaryGreen
-                          : (isDark ? AppColors.darkTextSecondary : AppColors.textSecondary),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        'Save scanned file as student document',
-                        style: TextStyle(
-                          fontSize: 13.5,
-                          fontWeight: FontWeight.w600,
-                          color: isDark ? AppColors.darkTextPrimary : AppColors.textPrimary,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                subtitle: Padding(
-                  padding: const EdgeInsets.only(top: 4, left: 28),
-                  child: Text(
-                    'Automatically archives "${_ocrScannedFile!.path.split(RegExp(r'[/\\]')).last}" as ${_ocrScannedDocType ?? "SF9/SF10"} in the student\'s folder.',
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: isDark ? AppColors.darkTextSecondary : AppColors.textSecondary,
+                          ? AppColors.primaryGreen.withValues(alpha: 0.35)
+                          : (isDark
+                              ? AppColors.darkBorder
+                              : Colors.grey.shade300),
                     ),
                   ),
-                ),
-                onChanged: (val) => setState(() => _saveOcrDocumentToRecords = val),
-              ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SwitchListTile(
+                        value: _saveOcrDocumentToRecords,
+                        activeThumbColor: AppColors.primaryGreen,
+                        contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 4,
+                        ),
+                        title: Row(
+                          children: [
+                            Icon(
+                              Icons.cloud_upload_outlined,
+                              size: 20,
+                              color: _saveOcrDocumentToRecords
+                                  ? AppColors.primaryGreen
+                                  : (isDark
+                                      ? AppColors.darkTextSecondary
+                                      : AppColors.textSecondary),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Save scanned file as student document',
+                                style: TextStyle(
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: isDark
+                                      ? AppColors.darkTextPrimary
+                                      : AppColors.textPrimary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        subtitle: Padding(
+                          padding: const EdgeInsets.only(top: 4, left: 28),
+                          child: Text(
+                            'Archives "${_ocrScannedFile!.path.split(RegExp(r'[/\\]')).last}" as $displayType in the student\'s folder.',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: isDark
+                                  ? AppColors.darkTextSecondary
+                                  : AppColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                        onChanged: (val) =>
+                            setState(() => _saveOcrDocumentToRecords = val),
+                      ),
+                      if (_saveOcrDocumentToRecords && allReqs.isNotEmpty) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(14, 0, 14, 12),
+                          child: _buildLabeledField(
+                            context,
+                            label: 'Document Requirement Type',
+                            child: DropdownButtonFormField<int>(
+                              key: ValueKey('ocr_req_dropdown_$effectiveReqId'),
+                              initialValue: effectiveReqId,
+                              isExpanded: true,
+                              decoration: buildAppInputDecoration(
+                                context,
+                                hintText: 'Select document requirement',
+                                prefixIcon: const Icon(
+                                  Icons.description_outlined,
+                                  size: 18,
+                                ),
+                              ),
+                              items: allReqs.map((r) {
+                                final label = r.category.isNotEmpty
+                                    ? '${r.name} (${r.category})'
+                                    : r.name;
+                                return DropdownMenuItem<int>(
+                                  value: r.id,
+                                  child: Text(
+                                    label,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 13),
+                                  ),
+                                );
+                              }).toList(),
+                              onChanged: (val) {
+                                setState(() {
+                                  _selectedOcrRequirementId = val;
+                                  _ocrRequirementUserOverridden = true;
+                                });
+                              },
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                );
+              },
             ),
           ],
           if (_errorMessage != null) ...[

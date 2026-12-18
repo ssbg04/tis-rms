@@ -13,6 +13,20 @@ import '../../screens/login/login_screen.dart';
 /// mid-usage, guiding them cleanly back to the Login Screen.
 class SessionExpiredDialog {
   static bool _isShowing = false;
+  static bool _suppressed = false;
+
+  /// Whether session-expired prompts are currently suppressed (e.g. during/after manual logout).
+  static bool get isSuppressed => _suppressed;
+
+  /// Suppresses session-expired modals until the next authenticated session starts.
+  static void suppress() {
+    _suppressed = true;
+  }
+
+  /// Re-enables session-expired modals once a new authenticated session begins.
+  static void resetSuppression() {
+    _suppressed = false;
+  }
 
   /// Shows non-technical session expired / remotely signed-out alert and transitions to LoginScreen.
   static Future<void> show({
@@ -21,7 +35,7 @@ class SessionExpiredDialog {
     String? message,
   }) async {
     final ctx = context ?? NavigationService.currentContext;
-    if (ctx == null || _isShowing) return;
+    if (ctx == null || _isShowing || _suppressed) return;
 
     _isShowing = true;
     final effectiveTitle = title ?? 'Session Ended';

@@ -8,7 +8,6 @@ exports.getSettings = (req, res) => {
     try {
         const rows = db.prepare('SELECT key, value FROM system_settings').all();
         const settings = {
-            auto_update_enrollment_from_sf: 'false',
             enrollment_grace_period_days: '30',
             remind_teachers_due_date_enabled: 'false',
             remind_teachers_due_date_days: '3',
